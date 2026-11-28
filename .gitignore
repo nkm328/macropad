@@ -1,0 +1,26 @@
+# KiCad
+*-backups/
+*.kicad_prl
+*.lck
+_autosave-*
+\#auto_saved_files#
+fp-info-cache
+*.bak
+*-bak
+# Fabrication outputs (regenerate)
+gerbers/
+production/
+# Firmware build
+.pio/
+build/
+*.elf
+*.bin
+*.hex
+*.map
+# Editors / OS
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
+# Secrets
+.env
