@@ -15,6 +15,10 @@
 
 ## 배선 (빵판)
 
+![빵판 배선도](images/wiring.svg)
+
+배선도는 `python tools/gen_wiring_svg.py`로 다시 생성할 수 있다.
+
 핀 이름은 DevKitC 보드 실크 표기. 숫자만 있는 핀은 그 숫자가 GPIO 번호다.
 
 ### TFT (1.8" ST7735)
