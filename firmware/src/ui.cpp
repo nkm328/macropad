@@ -61,7 +61,7 @@ void uiSetConnected(bool connected) {
   tft.fillRect(96, 0, W - 96, 16, COL_BG);
   tft.setTextDatum(TR_DATUM);
   tft.setTextColor(connected ? TFT_GREEN : TFT_ORANGE, COL_BG);
-  tft.drawString(connected ? "BLE OK" : "BLE ...", W - 2, 2, 2);
+  tft.drawString(connected ? "BLE" : "USB", W - 2, 2, 2);
 }
 
 void uiSetSimMode() {

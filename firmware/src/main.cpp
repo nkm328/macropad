@@ -4,20 +4,21 @@
 #include "config.h"
 #include "input.h"
 #include "keymap.h"
+#include "serial_link.h"
 #include "ui.h"
 
 BleKeyboard bleKeyboard(BLE_DEVICE_NAME, BLE_MANUFACTURER, 100);
 
 static bool connected = false;
 
+// BLE가 연결되어 있으면 BLE로, 아니면 USB 시리얼(@ 프로토콜)로 보낸다. 중복 입력을 막기 위해 둘 중 하나만 사용.
 static void runAction(const Action &a) {
-#ifdef MACROPAD_SIM
-  Serial.printf("action: %s (sim)\n", a.label);
-#else
-  Serial.printf("action: %s%s\n", a.label, connected ? "" : " (BLE not connected, not sent)");
-#endif
+  Serial.printf("action: %s via %s\n", a.label, connected ? "BLE" : "serial");
   uiShowAction(a.label);
-  if (!connected) return;
+  if (!connected) {
+    serialSendAction(a);
+    return;
+  }
 
   switch (a.type) {
     case ActionType::Combo:
@@ -46,7 +47,7 @@ void setup() {
   inputBegin();
 #ifdef MACROPAD_SIM
   // Wokwi는 블루투스를 시뮬레이션하지 않으므로 BLE를 시작하지 않는다
-  Serial.println("SIM mode: BLE disabled, actions are logged only");
+  Serial.println("SIM mode: BLE disabled, actions are sent over serial");
   uiSetSimMode();
 #else
   bleKeyboard.begin();
