@@ -3,6 +3,7 @@
 #include <TFT_eSPI.h>
 
 #include "keymap.h"
+#include "labels.h"
 
 // 가로 모드 160x128
 //  y 0~15   상태 바 (이름, BLE 상태)
@@ -28,7 +29,7 @@ void drawKey(uint8_t i, bool pressed) {
   tft.fillRoundRect(x, y, CELL_W, CELL_H, 4, bg);
   tft.setTextColor(COL_TEXT, bg);
   tft.setTextDatum(MC_DATUM);
-  tft.drawString(KEYMAP[i].label, x + CELL_W / 2, y + CELL_H / 2, 2);
+  tft.drawString(labelGet(i), x + CELL_W / 2, y + CELL_H / 2, 2);
 }
 
 // 화면 탭 설정 확인용: 빨강/초록/파랑 순서로 보이지 않으면 platformio.ini의 ST7735_*TAB 변경

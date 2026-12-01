@@ -4,6 +4,7 @@
   @KEY ctrl+shift+c   수식키 + 키
   @MEDIA vol_up       미디어 키
   @TEXT 문자열         텍스트 입력
+반대로 PC -> 매크로 패드로 macropad.ahk의 '; @label 이름' 주석을 읽어 키 이름(@LABEL)을 보낸다.
 '@'로 시작하지 않는 줄은 펌웨어 디버그 로그라 무시한다(--verbose면 출력).
 
 실행:
@@ -16,9 +17,11 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+import re
 import sys
 import time
 from ctypes import wintypes
+from pathlib import Path
 
 import serial
 from serial.tools import list_ports
@@ -150,7 +153,46 @@ def open_port(port: str, baud: int) -> serial.Serial:
     return s
 
 
-def run(port_arg: str | None, baud: int, verbose: bool) -> None:
+# ---- 키 이름 (macropad.ahk의 "; @label 이름" 주석) ----
+DEFAULT_AHK = Path(__file__).resolve().parent / "macropad.ahk"
+# F13~F18 = KEY1~KEY6 (0~5), F19/F20/F21 = 엔코더 시계/반시계/누르기 (6/7/8)
+LABEL_INDEX = {f"F{13 + i}": i for i in range(9)}
+LABEL_RE = re.compile(r"^\s*(F1[3-9]|F2[01])::.*;.*@label\s+(.+?)\s*$", re.IGNORECASE)
+
+
+def read_labels(ahk: Path) -> dict[int, str]:
+    """핫키 줄 끝의 '@label 이름'을 읽는다. 같은 키가 여러 번 나오면 첫 번째(전역 정의)만 쓴다."""
+    labels: dict[int, str] = {}
+    try:
+        text = ahk.read_text(encoding="utf-8-sig")
+    except OSError as e:
+        print(f"키 이름 파일을 읽을 수 없음: {e}", file=sys.stderr)
+        return labels
+    for line in text.splitlines():
+        m = LABEL_RE.match(line)
+        if m:
+            idx = LABEL_INDEX[m.group(1).upper()]
+            labels.setdefault(idx, m.group(2))
+    return labels
+
+
+def send_labels(s: serial.Serial, ahk: Path) -> None:
+    labels = read_labels(ahk)
+    for idx, name in sorted(labels.items()):
+        s.write(f"@LABEL {idx} {name}\n".encode("utf-8"))
+    s.flush()
+    if labels:
+        print("키 이름 전송: " + ", ".join(f"{i}={n}" for i, n in sorted(labels.items())))
+
+
+def mtime(p: Path) -> float:
+    try:
+        return p.stat().st_mtime
+    except OSError:
+        return 0.0
+
+
+def run(port_arg: str | None, baud: int, verbose: bool, ahk: Path) -> None:
     waiting = False  # 대기 메시지는 끊길 때 한 번만 출력
     while True:
         port = port_arg or find_port()
@@ -164,10 +206,20 @@ def run(port_arg: str | None, baud: int, verbose: bool) -> None:
             with open_port(port, baud) as s:
                 print(f"연결됨: {port} ({baud} bps)")
                 waiting = False
+                send_labels(s, ahk)
+                last_mtime = mtime(ahk)
                 while True:
-                    raw = s.readline()
+                    raw = s.readline()  # timeout 1초
                     if raw:
-                        handle_line(raw.decode("utf-8", errors="replace"), verbose)
+                        line = raw.decode("utf-8", errors="replace")
+                        if line.strip() == "@HELLO":  # 보드가 부팅 직후 키 이름 요청
+                            send_labels(s, ahk)
+                        else:
+                            handle_line(line, verbose)
+                    m = mtime(ahk)
+                    if m != last_mtime:  # AHK 파일 저장 시 다시 전송
+                        last_mtime = m
+                        send_labels(s, ahk)
         except serial.SerialException as e:
             if not waiting:
                 print(f"연결 끊김 ({port}): {e}. 다시 꽂으면 자동으로 재연결")
@@ -182,17 +234,22 @@ def main() -> None:
     ap.add_argument("--verbose", action="store_true", help="펌웨어 디버그 로그도 출력")
     ap.add_argument("--list", action="store_true", help="COM 포트 목록 출력")
     ap.add_argument("--test", metavar="LINE", help="시리얼 없이 한 줄만 처리하고 종료")
+    ap.add_argument("--ahk", type=Path, default=DEFAULT_AHK, help="키 이름을 읽을 AutoHotkey 파일")
+    ap.add_argument("--labels", action="store_true", help="읽은 키 이름만 출력하고 종료")
     a = ap.parse_args()
 
     if a.list:
         for p in list_ports.comports():
             print(f"{p.device}  vid={p.vid and hex(p.vid)}  {p.description}")
         return
+    if a.labels:
+        print(read_labels(a.ahk))
+        return
     if a.test:
         handle_line(a.test, True)
         return
     try:
-        run(a.port, a.baud, a.verbose)
+        run(a.port, a.baud, a.verbose, a.ahk)
     except KeyboardInterrupt:
         pass
 
