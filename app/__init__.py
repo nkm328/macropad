@@ -1,0 +1,1 @@
+"""Macropad PC 앱."""

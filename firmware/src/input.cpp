@@ -14,10 +14,14 @@ struct Button {
   uint32_t changedAt;
 };
 
+struct Encoder {
+  ESP32Encoder pcnt;
+  Button button;
+  int64_t lastDetent = 0;
+};
+
 Button keys[KEY_COUNT];
-Button encButton;
-ESP32Encoder encoder;
-int64_t lastDetent = 0;
+Encoder encoders[ENC_COUNT];
 
 void buttonInit(Button &b, uint8_t pin) {
   b.pin = pin;
@@ -46,13 +50,16 @@ bool buttonUpdate(Button &b, bool &pressed) {
 
 void inputBegin() {
   for (uint8_t i = 0; i < KEY_COUNT; i++) buttonInit(keys[i], KEY_PINS[i]);
-  buttonInit(encButton, ENC_PIN_SW);  // KY-040은 SW 풀업이 없는 경우가 많아 내부 풀업 사용
 
-  // CLK/DT 풀업은 KY-040 모듈에 있으므로 내부 풀업은 끔
+  // CLK/DT 풀업은 KY-040 모듈에 있으므로 내부 풀업은 끔 (GPIO34/35는 내부 풀업이 없기도 함)
   ESP32Encoder::useInternalWeakPullResistors = puType::none;
-  encoder.attachFullQuad(ENC_PIN_A, ENC_PIN_B);
-  encoder.setFilter(1023);  // PCNT 글리치 필터 (APB 클럭 기준 최대값)
-  encoder.clearCount();
+  for (uint8_t e = 0; e < ENC_COUNT; e++) {
+    // KY-040은 SW 풀업이 없는 경우가 많아 내부 풀업 사용 (SW 핀은 내부 풀업 가능한 핀만 사용)
+    buttonInit(encoders[e].button, ENC_PINS[e].sw);
+    encoders[e].pcnt.attachFullQuad(ENC_PINS[e].a, ENC_PINS[e].b);
+    encoders[e].pcnt.setFilter(1023);  // PCNT 글리치 필터 (APB 클럭 기준 최대값)
+    encoders[e].pcnt.clearCount();
+  }
 }
 
 bool inputPoll(InputEvent &ev) {
@@ -65,20 +72,23 @@ bool inputPoll(InputEvent &ev) {
     }
   }
 
-  if (buttonUpdate(encButton, pressed) && pressed) {
-    ev.type = InputType::EncoderPress;
-    return true;
-  }
-
-  // 디텐트 단위로 한 칸씩 이벤트 발생 (반 칸 걸친 상태는 무시)
-  int64_t count = encoder.getCount();
-  int64_t detent = count / ENC_COUNTS_PER_DETENT;
-  if (detent != lastDetent) {
-    int8_t d = detent > lastDetent ? 1 : -1;
-    lastDetent += d;
-    ev.type = InputType::EncoderTurn;
-    ev.delta = ENC_REVERSE ? -d : d;
-    return true;
+  for (uint8_t e = 0; e < ENC_COUNT; e++) {
+    Encoder &enc = encoders[e];
+    if (buttonUpdate(enc.button, pressed) && pressed) {
+      ev.type = InputType::EncoderPress;
+      ev.key = e;
+      return true;
+    }
+    // 디텐트 단위로 한 칸씩 이벤트 발생 (반 칸 걸친 상태는 무시)
+    int64_t detent = enc.pcnt.getCount() / ENC_COUNTS_PER_DETENT;
+    if (detent != enc.lastDetent) {
+      int8_t d = detent > enc.lastDetent ? 1 : -1;
+      enc.lastDetent += d;
+      ev.type = InputType::EncoderTurn;
+      ev.key = e;
+      ev.delta = ENC_REVERSE ? -d : d;
+      return true;
+    }
   }
 
   return false;

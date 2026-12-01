@@ -2,7 +2,9 @@
 
 작업 중 겪은 문제와 해결 방법. 상태: 해결 / 진행 중.
 
-## 1. 펌웨어 업로드가 `Wrong boot mode detected (0x13)`로 실패 — 해결 (우회)
+## 1. 펌웨어 업로드가 `Wrong boot mode detected (0x13)`로 실패 — 해결 (USB 업데이트로 우회)
+
+> 현재는 PC 앱의 **설정 → [펌웨어 업데이트]**(USB, 펌웨어 0.4.0 이상)로 버튼 없이 업로드한다. 아래 수동 방법은 펌웨어가 망가졌거나 0.4.0 미만일 때의 복구용이다.
 
 **증상**
 - `pio run -t upload` 시 `Connecting.....` 후 `Failed to connect to ESP32: Wrong boot mode detected (0x13)`.
@@ -10,8 +12,10 @@
 - 업로드 후 `Hard resetting via RTS pin...`이 나와도 새 펌웨어가 실행되지 않음.
 
 **원인**
-- 보유 중인 DevKitC 보드의 자동 리셋 회로(DTR/RTS → EN/GPIO0)가 PC 신호에 반응하지 않음.
+- 보유 중인 DevKitC 보드의 자동 리셋 회로 중 **DTR → GPIO0 경로가 동작하지 않음**. RTS → EN(리셋)은 정상.
+  - esptool `custom_reset_sequence`로 GPIO0 유지 시간을 0.1~2초까지 늘려도 모두 `0x13` → 타이밍 문제가 아니므로 EN 커패시터(10µF)로도 해결되지 않을 가능성이 높다.
 - 부팅 로그로 확인: BOOT 버튼 자체는 정상 (`boot:0x3 (DOWNLOAD_BOOT ...) waiting for download`).
+- 완성품 PCB에서는 자동 업로드가 정상인 보드/회로를 쓰면 해결된다.
 
 **해결 (수동 다운로드 모드 + 리셋 없이 업로드)**
 1. BOOT를 누른 채로 EN을 눌렀다 떼고, BOOT를 뗀다 → 칩이 다운로드 모드로 대기.
@@ -28,10 +32,11 @@
      0xe000 ~/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin \
      0x10000 $B/firmware.bin
    ```
-3. 업로드 후 EN을 한 번 눌러 실행.
+3. 업로드 후 USB를 뽑았다 다시 꽂아 실행 (EN만 누르는 것보다 확실).
 
 **주의**
-- COM 포트를 다른 프로그램(시리얼 브리지, 시리얼 모니터, 로그 스크립트)이 잡고 있으면 `PermissionError(13)` / `port is busy`. 먼저 종료한다.
+- COM 포트를 다른 프로그램(PC 앱, 시리얼 모니터, 로그 스크립트)이 잡고 있으면 `PermissionError(13)` / `port is busy`. 먼저 종료한다.
+- 수동 업로드 직후 리셋이 제대로 되지 않은 상태에서 포트를 열었을 때 `@HELLO`가 초당 200KB 속도로 끝없이 반복 수신된 적이 있다(115200bps로는 불가능한 속도 → USB-UART 칩/드라이버 상태 이상으로 추정). USB를 뽑았다 꽂으면 정상화된다. 앱은 HELLO를 2초에 한 번만 처리하도록 방어한다.
 - `platformio.ini`를 수정하면 PlatformIO가 다른 환경의 빌드 결과를 지울 수 있다. 업로드 전에 해당 환경을 다시 빌드한다.
 
 ## 2. Wokwi 시뮬레이션 제약 — 참고

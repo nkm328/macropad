@@ -4,22 +4,28 @@
 #include "config.h"
 #include "input.h"
 #include "keymap.h"
+#include "idle.h"
 #include "labels.h"
-#include "serial_link.h"
+#include "ota.h"
 #include "ui.h"
 
 BleKeyboard bleKeyboard(BLE_DEVICE_NAME, BLE_MANUFACTURER, 100);
 
-static bool connected = false;
+static bool bleConnected = false;
 
-// BLE가 연결되어 있으면 BLE로, 아니면 USB 시리얼(@ 프로토콜)로 보낸다. 중복 입력을 막기 위해 둘 중 하나만 사용.
-static void runAction(const Action &a, uint8_t labelIdx) {
-  Serial.printf("action: %s via %s\n", labelGet(labelIdx), connected ? "BLE" : "serial");
-  uiShowAction(labelGet(labelIdx));
-  if (!connected) {
-    serialSendAction(a);
-    return;
-  }
+// 프로필 엔코더 이벤트 번호 (0~8은 labels.h의 키/매크로 엔코더)
+constexpr uint8_t EV_PROFILE_NEXT = 9;
+constexpr uint8_t EV_PROFILE_PREV = 10;
+constexpr uint8_t EV_PROFILE_HOME = 11;
+
+// 입력 하나를 처리한다.
+// - USB 시리얼로는 항상 "@EV <번호>"를 보낸다. 무슨 동작을 할지는 PC 앱이 프로필을 보고 정한다.
+// - BLE가 연결되어 있으면 keymap의 키(F13~F21)도 BLE로 보낸다. PC 앱은 시리얼이 연결되어 있으면
+//   BLE 입력을 무시하므로 중복 실행되지 않는다.
+static void handleInput(const Action &a, uint8_t idx) {
+  Serial.printf("@EV %u\n", idx);
+  uiShowAction(labelGet(idx));
+  if (!bleConnected) return;
 
   switch (a.type) {
     case ActionType::Combo:
@@ -40,15 +46,25 @@ static void runAction(const Action &a, uint8_t labelIdx) {
   }
 }
 
-// PC(브리지)에서 오는 줄 처리. 현재는 "@LABEL <번호> <이름>"만 지원
+// PC 앱에서 오는 줄 처리
+//   @LABEL <번호> <이름>   키 이름
+//   @PROFILE <이름>        TFT 상단 프로필 이름
+//   @OTA <크기> <md5>      펌웨어 업데이트 (ota.cpp, 성공 시 재부팅)
+//   @FILE / @CFG / @IDLE   대기화면 (idle.cpp)
 static void handleHostLine(char *line) {
-  if (strncmp(line, "@LABEL ", 7) != 0) return;
-  char *p = line + 7;
-  char *end;
-  long idx = strtol(p, &end, 10);
-  if (end == p || idx < 0 || idx >= LABEL_COUNT) return;
-  while (*end == ' ') end++;
-  if (labelSet(idx, end) && idx < KEY_COUNT) uiSetKeyPressed(idx, false);  // 키 칸 다시 그리기
+  if (idleHandleCommand(line)) return;
+  if (strncmp(line, "@OTA ", 5) == 0) {
+    otaHandleCommand(line);
+  } else if (strncmp(line, "@LABEL ", 7) == 0) {
+    char *p = line + 7;
+    char *end;
+    long idx = strtol(p, &end, 10);
+    if (end == p || idx < 0 || idx >= LABEL_COUNT) return;
+    while (*end == ' ') end++;
+    if (labelSet(idx, end) && idx < KEY_COUNT) uiSetKeyPressed(idx, false);  // 키 칸 다시 그리기
+  } else if (strncmp(line, "@PROFILE ", 9) == 0) {
+    uiSetProfile(line + 9);
+  }
 }
 
 static void pollHostSerial() {
@@ -68,20 +84,22 @@ static void pollHostSerial() {
 }
 
 void setup() {
+  Serial.setRxBufferSize(4096);  // OTA 청크(1KB)와 플래시 쓰기 지연을 감안해 수신 버퍼 확대
   Serial.begin(115200);
   Serial.println("Macropad boot");
 
   labelsBegin();
   uiBegin();
   inputBegin();
+  idleBegin();
 #ifdef MACROPAD_SIM
   // Wokwi는 블루투스를 시뮬레이션하지 않으므로 BLE를 시작하지 않는다
-  Serial.println("SIM mode: BLE disabled, actions are sent over serial");
+  Serial.println("SIM mode: BLE disabled");
   uiSetSimMode();
 #else
   bleKeyboard.begin();
 #endif
-  Serial.println("@HELLO");  // 브리지에 키 이름 요청
+  Serial.printf("@HELLO %s\n", FW_VERSION);  // PC 앱이 프로필/키 이름을 다시 보낸다
 }
 
 void loop() {
@@ -90,37 +108,47 @@ void loop() {
 #else
   bool now = bleKeyboard.isConnected();
 #endif
-  if (now != connected) {
-    connected = now;
-    Serial.println(connected ? "BLE connected" : "BLE disconnected");
-    uiSetConnected(connected);
+  if (now != bleConnected) {
+    bleConnected = now;
+    Serial.println(bleConnected ? "BLE connected" : "BLE disconnected");
+    uiSetConnected(bleConnected);
   }
 
   pollHostSerial();
 
   InputEvent ev;
   while (inputPoll(ev)) {
+    // 대기화면 중 첫 입력은 깨우기에만 쓴다 (설정에 따라)
+    if (ev.type != InputType::KeyUp && idleNoteInput()) continue;
     switch (ev.type) {
       case InputType::KeyDown:
         uiSetKeyPressed(ev.key, true);
-        runAction(KEYMAP[ev.key], ev.key);
+        handleInput(KEYMAP[ev.key], ev.key);
         break;
       case InputType::KeyUp:
         uiSetKeyPressed(ev.key, false);
         break;
       case InputType::EncoderTurn:
-        if (ev.delta > 0)
-          runAction(ENC_CW, LABEL_ENC_CW);
-        else
-          runAction(ENC_CCW, LABEL_ENC_CCW);
+        if (ev.key == ENC_PROFILE) {
+          // 프로필 전환은 PC 앱이 처리 (앱이 @PROFILE / @LABEL로 화면을 갱신)
+          Serial.printf("@EV %u\n", ev.delta > 0 ? EV_PROFILE_NEXT : EV_PROFILE_PREV);
+        } else if (ev.delta > 0) {
+          handleInput(ENC_CW, LABEL_ENC_CW);
+        } else {
+          handleInput(ENC_CCW, LABEL_ENC_CCW);
+        }
         break;
       case InputType::EncoderPress:
-        runAction(ENC_PRESS, LABEL_ENC_PRESS);
+        if (ev.key == ENC_PROFILE)
+          Serial.printf("@EV %u\n", EV_PROFILE_HOME);
+        else
+          handleInput(ENC_PRESS, LABEL_ENC_PRESS);
         break;
       case InputType::None:
         break;
     }
   }
 
+  idleTick();
   delay(1);
 }

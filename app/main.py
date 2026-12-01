@@ -1,0 +1,260 @@
+"""Macropad PC 앱 진입점: 트레이 상주, 시리얼 연결, 입력 → 동작 실행."""
+
+from __future__ import annotations
+
+import logging
+import sys
+import tempfile
+import time
+from logging.handlers import RotatingFileHandler
+from pathlib import Path
+
+from PySide6.QtCore import QLockFile, QObject, Qt, Signal
+from PySide6.QtGui import QAction, QColor, QFont, QIcon, QPainter, QPixmap
+from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
+
+from . import actions, config
+from .device import Device
+from .hotkeys import HotkeyThread
+from .ui import MainWindow
+
+log = logging.getLogger("macropad")
+
+
+def make_icon(color: str) -> QIcon:
+    pm = QPixmap(64, 64)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setBrush(QColor(color))
+    p.setPen(Qt.NoPen)
+    p.drawRoundedRect(4, 4, 56, 56, 14, 14)
+    p.setPen(QColor("white"))
+    p.setFont(QFont("Segoe UI", 30, QFont.Bold))
+    p.drawText(pm.rect(), Qt.AlignCenter, "M")
+    p.end()
+    return QIcon(pm)
+
+
+class QtLogHandler(logging.Handler, QObject):
+    """로그를 상태 창으로 보낸다 (스레드 안전하게 시그널 사용)."""
+
+    message = Signal(str)
+
+    def __init__(self) -> None:
+        logging.Handler.__init__(self)
+        QObject.__init__(self)
+        self.setFormatter(logging.Formatter("%(asctime)s %(message)s", "%H:%M:%S"))
+
+    def emit(self, record: logging.LogRecord) -> None:  # noqa: D401
+        self.message.emit(self.format(record))
+
+
+class App(QObject):
+    def __init__(self, qapp: QApplication) -> None:
+        super().__init__()
+        self.qapp = qapp
+        self.cfg = config.load()
+        self._last_hello = 0.0
+
+        self.window = MainWindow(self.cfg)
+        self.window.config_changed.connect(self.on_config_changed)
+        self.window.profile_activated.connect(self.set_profile)
+        self.window.test_requested.connect(actions.execute)
+        self.icons = {"on": make_icon("#16a34a"), "off": make_icon("#6b7280")}
+
+        self.tray = QSystemTrayIcon(self.icons["off"])
+        menu = QMenu()
+        self.menu_status = QAction("연결 안 됨", enabled=False)
+        menu.addAction(self.menu_status)
+        menu.addSeparator()
+        menu.addAction("창 열기", self.show_window)
+        menu.addAction("종료", self.quit)
+        self.tray.setContextMenu(menu)
+        self.tray.activated.connect(lambda r: r == QSystemTrayIcon.DoubleClick and self.show_window())
+        self.tray.setToolTip("Macropad: 연결 안 됨")
+        self.tray.show()
+
+        self.device = Device(self.cfg.get("port", "auto"))
+        self.device.connected.connect(self.on_connected)
+        self.device.disconnected.connect(self.on_disconnected)
+        self.device.hello.connect(self.on_hello)
+        self.device.input_event.connect(lambda i: self.on_input(i, "usb"))
+        self.device.log_line.connect(lambda s: log.debug("보드: %s", s))
+        self.device.ota_progress.connect(self.window.settings.ota_progress)
+        self.device.ota_done.connect(self.on_ota_done)
+        self.window.ota_requested.connect(self.start_ota)
+        idle = self.window.idle_page
+        self.device.file_progress.connect(idle.on_progress)
+        self.device.file_done.connect(self.on_file_done)
+        self.device.idle_state.connect(lambda on: log.info("대기화면 %s", "진입" if on else "해제"))
+        idle.send_requested.connect(self.send_idle_image)
+        idle.preview_requested.connect(lambda: self.device.send("@IDLE now"))
+        idle.settings_changed.connect(self.on_idle_settings)
+        self.device.start()
+
+        self.hotkeys = HotkeyThread()
+        self.hotkeys.pressed.connect(lambda i: self.on_input(i, "ble"))
+        self.hotkeys.start()
+
+    # ---- 보드 상태 ----
+    def set_status(self, text: str, on: bool) -> None:
+        self.window.set_status(text, "USB" if on else "")
+        self.menu_status.setText(text)
+        self.tray.setToolTip(f"Macropad: {text}")
+        self.tray.setIcon(self.icons["on" if on else "off"])
+
+    def on_connected(self, port: str) -> None:
+        self.set_status(f"USB 연결됨 ({port})", True)
+        self.push_profile()
+        self.push_idle_settings()
+
+    def on_disconnected(self) -> None:
+        self.set_status("연결 안 됨", False)
+
+    def on_hello(self, version: str) -> None:
+        # 비정상적으로 HELLO가 연달아 들어와도 전송이 폭주하지 않도록 2초에 한 번만 처리
+        now = time.monotonic()
+        if now - self._last_hello < 2.0:
+            return
+        self._last_hello = now
+        log.info("보드 부팅 완료 (펌웨어 %s)", version or "?")
+        self.window.settings.set_board_version(version)
+        self.push_profile()
+        self.push_idle_settings()
+
+    # ---- 펌웨어 업데이트 ----
+    def start_ota(self, path: str) -> None:
+        try:
+            image = Path(path).read_bytes()
+        except OSError as e:
+            self.window.settings.ota_done(False, f"파일을 읽을 수 없습니다: {e}")
+            return
+        # ESP32 앱 이미지는 0xE9로 시작한다 (잘못된 파일 방지)
+        if len(image) < 1024 or image[0] != 0xE9:
+            self.window.settings.ota_done(False, "ESP32 펌웨어(.bin) 파일이 아닙니다.")
+            return
+        if not self.device.request_ota(image):
+            self.window.settings.ota_done(False, "보드가 연결되어 있지 않거나 이미 업데이트 중입니다.")
+            return
+        self.window.settings.ota_started(len(image))
+
+    def on_ota_done(self, ok: bool, msg: str) -> None:
+        (log.info if ok else log.warning)("펌웨어 업데이트: %s", msg)
+        self.window.settings.ota_done(ok, msg)
+        if ok:
+            self._last_hello = 0.0  # 재부팅 후 HELLO를 바로 처리
+
+    # ---- 대기화면 ----
+    def send_idle_image(self, gif: bytes) -> None:
+        if not self.device.request_file(gif):
+            self.window.idle_page.on_done(False, "보드가 연결되어 있지 않거나 다른 전송 중입니다.")
+            return
+        self.window.idle_page.started(len(gif))
+
+    def on_file_done(self, ok: bool, msg: str) -> None:
+        (log.info if ok else log.warning)("대기화면 이미지: %s", msg)
+        self.window.idle_page.on_done(ok, msg)
+
+    def on_idle_settings(self) -> None:
+        config.save(self.cfg)
+        self.push_idle_settings()
+
+    def push_idle_settings(self) -> None:
+        idle = self.cfg.get("idle", {})
+        self.device.send(f"@CFG idle {int(idle.get('seconds', 300))}")
+        self.device.send(f"@CFG wake {1 if idle.get('wake_executes') else 0}")
+
+    def push_profile(self) -> None:
+        """현재 프로필 이름과 키 이름을 보드로 보낸다."""
+        a = self.cfg["active"]
+        name = "".join(c if 0x20 <= ord(c) < 0x7F else "?" for c in config.profile(self.cfg, a)["name"])
+        self.device.send(f"@PROFILE {name}")
+        for i in range(config.INPUT_COUNT):
+            self.device.send(f"@LABEL {i} {config.label_for(self.cfg, a, i)}")
+
+    def on_config_changed(self) -> None:
+        config.save(self.cfg)
+        log.info("설정 저장")
+        self.push_profile()
+
+    def set_profile(self, i: int) -> None:
+        """현재 프로필 변경 (탭 클릭 또는 오른쪽 엔코더)."""
+        n = len(self.cfg["profiles"])
+        self.cfg["active"] = i % n  # 끝에서 넘어가면 처음으로 순환
+        self.window.show_profile(self.cfg["active"])
+        log.info("프로필: %s", config.profile(self.cfg, self.cfg["active"])["name"])
+        self.on_config_changed()
+
+    # ---- 입력 ----
+    def on_input(self, idx: int, source: str) -> None:
+        # 오른쪽 엔코더: 프로필 전환 (9 = 다음, 10 = 이전, 11 = 첫 번째 프로필)
+        if idx in (config.EV_PROFILE_NEXT, config.EV_PROFILE_PREV, config.EV_PROFILE_HOME):
+            if idx == config.EV_PROFILE_HOME:
+                self.set_profile(0)
+            else:
+                self.set_profile(self.cfg["active"] + (1 if idx == config.EV_PROFILE_NEXT else -1))
+            self.window.flash_input(idx)
+            return
+        if not 0 <= idx < config.INPUT_COUNT:
+            return
+        # USB가 연결되어 있으면 BLE 입력(F13~F21)은 무시: 보드가 같은 입력을 USB로도 보내기 때문
+        if source == "ble" and self.device.is_connected():
+            return
+        self.window.flash_input(idx)
+        inp = config.resolve_input(self.cfg, self.cfg["active"], idx)
+        name = config.INPUT_NAMES[idx]
+        if not inp:
+            log.info("%s: 설정 없음", name)
+            return
+        log.info("%s (%s) -> %s %s", name, inp.get("label", ""), inp["action"].get("type"),
+                 inp["action"].get("value"))
+        actions.execute(inp.get("action"))
+
+    # ---- 창 / 종료 ----
+    def show_window(self) -> None:
+        self.window.show()
+        self.window.raise_()
+        self.window.activateWindow()
+
+    def quit(self) -> None:
+        self.hotkeys.stop()
+        self.device.stop()
+        self.tray.hide()
+        self.qapp.quit()
+
+
+def setup_logging() -> QtLogHandler:
+    config.CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    root = logging.getLogger()
+    root.setLevel(logging.DEBUG)
+    fh = RotatingFileHandler(config.CONFIG_DIR / "app.log", maxBytes=1_000_000, backupCount=2,
+                             encoding="utf-8")
+    fh.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    root.addHandler(fh)
+    qh = QtLogHandler()
+    qh.setLevel(logging.INFO)
+    root.addHandler(qh)
+    if sys.stdout:  # pythonw에서는 None
+        sh = logging.StreamHandler(sys.stdout)
+        sh.setLevel(logging.INFO)
+        root.addHandler(sh)
+    return qh
+
+
+def main() -> int:
+    qapp = QApplication(sys.argv)
+    qapp.setQuitOnLastWindowClosed(False)
+
+    lock = QLockFile(str(Path(tempfile.gettempdir()) / "macropad-app.lock"))
+    if not lock.tryLock(100):
+        print("Macropad 앱이 이미 실행 중입니다.")
+        return 0
+
+    qh = setup_logging()
+    app = App(qapp)
+    qh.message.connect(app.window.log_view.appendPlainText)
+    log.info("Macropad 앱 시작 (설정: %s)", config.CONFIG_PATH)
+    if "--show" in sys.argv:
+        app.show_window()
+    return qapp.exec()

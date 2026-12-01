@@ -1,0 +1,211 @@
+"""매크로 패드 USB 시리얼 연결 (자동 탐색, 재연결, 명령 송수신)."""
+
+from __future__ import annotations
+
+import hashlib
+import logging
+import threading
+import time
+
+import serial
+from PySide6.QtCore import QThread, Signal
+from serial.tools import list_ports
+
+log = logging.getLogger(__name__)
+
+BAUD = 115200
+KNOWN_VIDS = {0x10C4: "CP210x", 0x1A86: "CH340", 0x0403: "FTDI"}
+
+
+def find_port() -> str | None:
+    for p in list_ports.comports():
+        if p.vid in KNOWN_VIDS:
+            return p.device
+    return None
+
+
+class Device(QThread):
+    """백그라운드에서 시리얼 포트를 열고 줄 단위로 읽는다. UI와는 시그널로 통신."""
+
+    connected = Signal(str)       # 포트 이름
+    disconnected = Signal()
+    hello = Signal(str)           # 펌웨어 버전 (보드 부팅 완료)
+    input_event = Signal(int)     # @EV <번호>
+    log_line = Signal(str)        # 펌웨어 디버그 로그
+    ota_progress = Signal(int, int)   # 보낸 바이트, 전체 바이트 (펌웨어 업데이트)
+    ota_done = Signal(bool, str)      # 성공 여부, 메시지
+    file_progress = Signal(int, int)  # 대기화면 이미지 업로드
+    file_done = Signal(bool, str)
+    idle_state = Signal(bool)         # @IDLE 1 / 0
+
+    CHUNK = 1024  # 펌웨어 transfer.h의 TRANSFER_CHUNK와 같아야 함
+
+    def __init__(self, port: str = "auto") -> None:
+        super().__init__()
+        self._port_setting = port
+        self._serial: serial.Serial | None = None
+        self._write_lock = threading.Lock()
+        self._stop = threading.Event()
+        self._job: tuple[str, bytes] | None = None  # ("ota" | "file", 데이터)
+        self.port: str | None = None
+
+    # ---- 청크 전송 (UI 스레드에서 요청, 수신 스레드에서 실행) ----
+    def request_ota(self, image: bytes) -> bool:
+        return self._request("ota", image)
+
+    def request_file(self, data: bytes) -> bool:
+        return self._request("file", data)
+
+    def busy(self) -> bool:
+        return self._job is not None
+
+    def _request(self, kind: str, data: bytes) -> bool:
+        if not self.is_connected() or self._job is not None:
+            return False
+        self._job = (kind, data)
+        return True
+
+    def _wait_line(self, s: serial.Serial, prefixes: tuple[str, ...], timeout: float) -> str | None:
+        """prefixes 중 하나로 시작하는 줄이 올 때까지 기다린다. 다른 줄은 로그로만 남긴다."""
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            raw = s.readline()
+            if not raw:
+                continue
+            line = raw.decode("utf-8", errors="replace").strip()
+            if line.startswith(prefixes):
+                return line
+            if line:
+                log.debug("보드(전송 중): %s", line)
+        return None
+
+    def _do_transfer(self, s: serial.Serial, kind: str, data: bytes) -> None:
+        prefix = "@OTA" if kind == "ota" else "@FILE"
+        progress = self.ota_progress if kind == "ota" else self.file_progress
+        done = self.ota_done if kind == "ota" else self.file_done
+        total = len(data)
+        md5 = hashlib.md5(data).hexdigest()
+        log.info("%s 전송 시작: %d 바이트, md5 %s", prefix, total, md5)
+        s.reset_input_buffer()
+        with self._write_lock:
+            s.write(f"{prefix} {total} {md5}\n".encode())
+        line = self._wait_line(s, (f"{prefix} READY", f"{prefix} ERR"), 10)
+        if line != f"{prefix} READY":
+            done.emit(False, line or "보드 응답 없음 (펌웨어가 이 기능을 지원하지 않을 수 있음)")
+            return
+        sent = 0
+        while sent < total:
+            chunk = data[sent:sent + self.CHUNK]
+            with self._write_lock:
+                s.write(chunk)
+            sent += len(chunk)
+            line = self._wait_line(s, (f"{prefix} ACK", f"{prefix} ERR"), 10)
+            if line != f"{prefix} ACK {sent}":
+                done.emit(False, line or "전송 중 응답 없음")
+                return
+            progress.emit(sent, total)
+        line = self._wait_line(s, (f"{prefix} OK", f"{prefix} ERR"), 15)
+        if line == f"{prefix} OK":
+            log.info("%s 전송 완료", prefix)
+            done.emit(True, "업데이트 완료. 보드가 재부팅됩니다." if kind == "ota" else "대기화면 이미지를 저장했습니다.")
+        else:
+            done.emit(False, line or "검증 응답 없음")
+
+    # ---- 송신 (UI 스레드에서 호출 가능) ----
+    def send(self, line: str) -> bool:
+        with self._write_lock:
+            s = self._serial
+            if not s:
+                return False
+            try:
+                s.write((line + "\n").encode("utf-8"))
+                return True
+            except serial.SerialException as e:
+                log.warning("전송 실패: %s", e)
+                return False
+
+    def is_connected(self) -> bool:
+        return self._serial is not None
+
+    def stop(self) -> None:
+        self._stop.set()
+        self.wait(3000)
+
+    # ---- 수신 루프 ----
+    def _open(self, port: str) -> serial.Serial:
+        s = serial.Serial()
+        s.port, s.baudrate, s.timeout = port, BAUD, 0.5
+        # DevKitC는 DTR/RTS로 리셋/부트 모드에 들어가므로 열 때 둘 다 내려 둔다
+        s.dtr = False
+        s.rts = False
+        s.open()
+        return s
+
+    def run(self) -> None:
+        waiting_logged = False
+        while not self._stop.is_set():
+            port = find_port() if self._port_setting == "auto" else self._port_setting
+            if not port:
+                if not waiting_logged:
+                    log.info("매크로 패드 포트를 찾는 중...")
+                    waiting_logged = True
+                time.sleep(2)
+                continue
+            try:
+                s = self._open(port)
+            except serial.SerialException as e:
+                if not waiting_logged:
+                    log.info("포트 열기 실패 (%s): %s", port, e)
+                    waiting_logged = True
+                time.sleep(2)
+                continue
+
+            waiting_logged = False
+            with self._write_lock:
+                self._serial = s
+            self.port = port
+            log.info("연결됨: %s", port)
+            self.connected.emit(port)
+            try:
+                while not self._stop.is_set():
+                    if self._job is not None:
+                        kind, data = self._job
+                        try:
+                            self._do_transfer(s, kind, data)
+                        except serial.SerialException:
+                            (self.ota_done if kind == "ota" else self.file_done).emit(
+                                False, "전송 중 연결이 끊겼습니다.")
+                            raise
+                        finally:
+                            self._job = None
+                        continue
+                    raw = s.readline()
+                    if raw:
+                        self._handle(raw.decode("utf-8", errors="replace").strip())
+            except serial.SerialException as e:
+                log.info("연결 끊김 (%s): %s", port, e)
+            finally:
+                with self._write_lock:
+                    self._serial = None
+                try:
+                    s.close()
+                except serial.SerialException:
+                    pass
+                self.port = None
+                self.disconnected.emit()
+            time.sleep(1)
+
+    def _handle(self, line: str) -> None:
+        if not line:
+            return
+        if line.startswith("@EV "):
+            try:
+                self.input_event.emit(int(line[4:]))
+            except ValueError:
+                log.warning("잘못된 이벤트: %s", line)
+        elif line.startswith("@IDLE "):
+            self.idle_state.emit(line[6:].strip() == "1")
+        elif line.startswith("@HELLO"):
+            self.hello.emit(line[6:].strip())
+        else:
+            self.log_line.emit(line)
