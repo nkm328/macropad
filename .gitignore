@@ -28,3 +28,10 @@ Thumbs.db
 # Python
 __pycache__/
 *.pyc
+
+# PCB 스크립트 생성물 (SKiDL/Freerouting 로그, 라이브러리 캐시)
+hardware/pcb_rp2040/logs/
+hardware/pcb_rp2040/*.erc
+hardware/pcb_rp2040/*.log
+hardware/pcb_rp2040/*_sklib.py
+skidl_REPL.*

@@ -1,0 +1,5 @@
+(version 1)
+
+# GND 채움 서멀 스포크: 기계 조립(리플로) 기준 1개 이상이면 충분 (배선이 밀집한 0402 패드)
+(rule "thermal_spokes_min1"
+  (constraint min_resolved_spokes 1))
