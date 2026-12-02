@@ -123,9 +123,8 @@ void upProgress(int pct) {
 }
 
 void receiveFile(const char *line) {
-  size_t size;
-  char md5[33];
-  if (!transferParse(line, "@FILE", size, md5)) {
+  TransferRequest req;
+  if (!transferParse(line, "@FILE", req)) {
     Serial.println("@FILE ERR bad command");
     return;
   }
@@ -138,7 +137,7 @@ void receiveFile(const char *line) {
   // 기존 GIF를 지운 뒤에도 공간이 모자라면 거절
   size_t freeBytes = LittleFS.totalBytes() - LittleFS.usedBytes();
   if (LittleFS.exists(GIF_PATH)) freeBytes += LittleFS.open(GIF_PATH, "r").size();
-  if (size + 8192 > freeBytes) {
+  if (req.size + 8192 > freeBytes) {
     Serial.printf("@FILE ERR too large (free %u)\n", (unsigned)freeBytes);
     return;
   }
@@ -149,10 +148,10 @@ void receiveFile(const char *line) {
     return;
   }
   upMd5.begin();
-  bool ok = transferReceive("@FILE", size, upSink, upProgress);
+  bool ok = transferReceive("@FILE", req, upSink, upProgress);
   upFile.close();
   upMd5.calculate();
-  if (ok && upMd5.toString() != md5) {
+  if (ok && upMd5.toString() != req.md5) {
     Serial.println("@FILE ERR md5 mismatch");
     ok = false;
   }

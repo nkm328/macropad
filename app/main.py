@@ -81,6 +81,10 @@ class App(QObject):
         self.device.hello.connect(self.on_hello)
         self.device.input_event.connect(lambda i: self.on_input(i, "usb"))
         self.device.log_line.connect(lambda s: log.debug("보드: %s", s))
+        self._last_turn: dict[int, float] = {}  # 엔코더 가속용 마지막 회전 시각
+        st = self.window.settings
+        st.accel.setChecked(bool(self.cfg.get("encoder_accel", True)))
+        st.accel_changed.connect(self.on_accel_changed)
         self.device.ota_progress.connect(self.window.settings.ota_progress)
         self.device.ota_done.connect(self.on_ota_done)
         self.window.ota_requested.connect(self.start_ota)
@@ -173,6 +177,10 @@ class App(QObject):
         for i in range(config.INPUT_COUNT):
             self.device.send(f"@LABEL {i} {config.label_for(self.cfg, a, i)}")
 
+    def on_accel_changed(self, on: bool) -> None:
+        self.cfg["encoder_accel"] = on
+        config.save(self.cfg)
+
     def on_config_changed(self) -> None:
         config.save(self.cfg)
         log.info("설정 저장")
@@ -207,9 +215,20 @@ class App(QObject):
         if not inp:
             log.info("%s: 설정 없음", name)
             return
-        log.info("%s (%s) -> %s %s", name, inp.get("label", ""), inp["action"].get("type"),
-                 inp["action"].get("value"))
-        actions.execute(inp.get("action"))
+        repeat = self._accel_repeat(idx)
+        log.info("%s (%s) -> %s %s%s", name, inp.get("label", ""), inp["action"].get("type"),
+                 inp["action"].get("value"), f" x{repeat}" if repeat > 1 else "")
+        for _ in range(repeat):
+            actions.execute(inp.get("action"))
+
+    def _accel_repeat(self, idx: int) -> int:
+        """왼쪽 엔코더를 빠르게 돌리면 반복 횟수를 늘린다 (간격 40ms 미만 x3, 100ms 미만 x2)."""
+        if idx not in (6, 7) or not self.cfg.get("encoder_accel", True):
+            return 1
+        now = time.monotonic()
+        dt = now - self._last_turn.get(idx, 0.0)
+        self._last_turn[idx] = now
+        return 3 if dt < 0.04 else 2 if dt < 0.10 else 1
 
     # ---- 창 / 종료 ----
     def show_window(self) -> None:

@@ -39,6 +39,7 @@ class Device(QThread):
     idle_state = Signal(bool)         # @IDLE 1 / 0
 
     CHUNK = 1024  # 펌웨어 transfer.h의 TRANSFER_CHUNK와 같아야 함
+    FAST_BAUD = 921600  # 전송 중에만 쓰는 고속 (펌웨어 0.6.0+, 미지원이면 자동으로 기본 속도)
 
     def __init__(self, port: str = "auto") -> None:
         super().__init__()
@@ -80,36 +81,59 @@ class Device(QThread):
         return None
 
     def _do_transfer(self, s: serial.Serial, kind: str, data: bytes) -> None:
+        """고속(FAST_BAUD)으로 먼저 시도하고, 고속 전환 직후 응답이 없으면 기본 속도로 다시 보낸다."""
+        prefix = "@OTA" if kind == "ota" else "@FILE"
+        done = self.ota_done if kind == "ota" else self.file_done
+        result, msg = self._transfer_once(s, kind, data, self.FAST_BAUD)
+        if result == "fast_fail":
+            log.info("%s 고속 전송 응답 없음 -> %dbps로 다시 시도", prefix, BAUD)
+            time.sleep(6)  # 보드가 시간 초과(5초)로 기본 속도로 돌아올 때까지 대기
+            s.reset_input_buffer()
+            result, msg = self._transfer_once(s, kind, data, 0)
+        if result == "ok":
+            done.emit(True, msg)
+        else:
+            done.emit(False, msg)
+
+    def _transfer_once(self, s: serial.Serial, kind: str, data: bytes, baud: int) -> tuple[str, str]:
         prefix = "@OTA" if kind == "ota" else "@FILE"
         progress = self.ota_progress if kind == "ota" else self.file_progress
-        done = self.ota_done if kind == "ota" else self.file_done
         total = len(data)
         md5 = hashlib.md5(data).hexdigest()
-        log.info("%s 전송 시작: %d 바이트, md5 %s", prefix, total, md5)
+        t0 = time.monotonic()
+        log.info("%s 전송 시작: %d 바이트, %dbps", prefix, total, baud or BAUD)
         s.reset_input_buffer()
         with self._write_lock:
-            s.write(f"{prefix} {total} {md5}\n".encode())
+            s.write(f"{prefix} {total} {md5}{f' {baud}' if baud else ''}\n".encode())
         line = self._wait_line(s, (f"{prefix} READY", f"{prefix} ERR"), 10)
         if line != f"{prefix} READY":
-            done.emit(False, line or "보드 응답 없음 (펌웨어가 이 기능을 지원하지 않을 수 있음)")
-            return
-        sent = 0
-        while sent < total:
-            chunk = data[sent:sent + self.CHUNK]
-            with self._write_lock:
-                s.write(chunk)
-            sent += len(chunk)
-            line = self._wait_line(s, (f"{prefix} ACK", f"{prefix} ERR"), 10)
-            if line != f"{prefix} ACK {sent}":
-                done.emit(False, line or "전송 중 응답 없음")
-                return
-            progress.emit(sent, total)
+            return "fail", line or "보드 응답 없음 (펌웨어가 이 기능을 지원하지 않을 수 있음)"
+        try:
+            if baud:
+                s.flush()
+                s.baudrate = baud
+            sent = 0
+            while sent < total:
+                chunk = data[sent:sent + self.CHUNK]
+                with self._write_lock:
+                    s.write(chunk)
+                sent += len(chunk)
+                line = self._wait_line(s, (f"{prefix} ACK", f"{prefix} ERR"), 10 if sent > self.CHUNK or not baud else 2)
+                if line != f"{prefix} ACK {sent}":
+                    if baud and sent == min(self.CHUNK, total) and line is None:
+                        return "fast_fail", ""  # 보드가 고속을 지원하지 않는 펌웨어
+                    return "fail", line or "전송 중 응답 없음"
+                progress.emit(sent, total)
+        finally:
+            if baud:
+                s.baudrate = BAUD  # 마지막 ACK 후 보드도 기본 속도로 돌아온다
         line = self._wait_line(s, (f"{prefix} OK", f"{prefix} ERR"), 15)
-        if line == f"{prefix} OK":
-            log.info("%s 전송 완료", prefix)
-            done.emit(True, "업데이트 완료. 보드가 재부팅됩니다." if kind == "ota" else "대기화면 이미지를 저장했습니다.")
-        else:
-            done.emit(False, line or "검증 응답 없음")
+        if line != f"{prefix} OK":
+            return "fail", line or "검증 응답 없음"
+        dt = time.monotonic() - t0
+        log.info("%s 전송 완료 (%.1f초, %.1fKB/s)", prefix, dt, total / 1024 / dt)
+        what = "업데이트 완료. 보드가 재부팅됩니다." if kind == "ota" else "대기화면 이미지를 저장했습니다."
+        return "ok", f"{what} ({dt:.0f}초)"
 
     # ---- 송신 (UI 스레드에서 호출 가능) ----
     def send(self, line: str) -> bool:

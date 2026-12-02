@@ -118,17 +118,18 @@ void loop() {
 
   InputEvent ev;
   while (inputPoll(ev)) {
-    // 대기화면 중 첫 입력은 깨우기에만 쓴다 (설정에 따라)
-    if (ev.type != InputType::KeyUp && idleNoteInput()) continue;
+    // 대기화면 중 첫 입력은 깨우기에만 쓴다 (설정에 따라). 떼는 이벤트는 깨우기 대상이 아님.
+    bool consumed = ev.type != InputType::KeyUp && idleNoteInput();
     switch (ev.type) {
       case InputType::KeyDown:
         uiSetKeyPressed(ev.key, true);
-        handleInput(KEYMAP[ev.key], ev.key);
+        if (!consumed) handleInput(KEYMAP[ev.key], ev.key);
         break;
       case InputType::KeyUp:
         uiSetKeyPressed(ev.key, false);
         break;
       case InputType::EncoderTurn:
+        if (consumed) break;
         if (ev.key == ENC_PROFILE) {
           // 프로필 전환은 PC 앱이 처리 (앱이 @PROFILE / @LABEL로 화면을 갱신)
           Serial.printf("@EV %u\n", ev.delta > 0 ? EV_PROFILE_NEXT : EV_PROFILE_PREV);
@@ -139,10 +140,11 @@ void loop() {
         }
         break;
       case InputType::EncoderPress:
-        if (ev.key == ENC_PROFILE)
-          Serial.printf("@EV %u\n", EV_PROFILE_HOME);
-        else
+        if (ev.key == ENC_PROFILE) {
+          if (!consumed) Serial.printf("@EV %u\n", EV_PROFILE_HOME);
+        } else if (!consumed) {
           handleInput(ENC_PRESS, LABEL_ENC_PRESS);
+        }
         break;
       case InputType::None:
         break;

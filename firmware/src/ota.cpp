@@ -19,19 +19,18 @@ void progress(int pct) {
 }  // namespace
 
 void otaHandleCommand(const char *line) {
-  size_t size;
-  char md5[33];
-  if (!transferParse(line, "@OTA", size, md5)) {
+  TransferRequest req;
+  if (!transferParse(line, "@OTA", req)) {
     Serial.println("@OTA ERR bad command");
     return;
   }
-  if (!Update.begin(size, U_FLASH)) {
+  if (!Update.begin(req.size, U_FLASH)) {
     Serial.printf("@OTA ERR begin %s\n", Update.errorString());
     return;
   }
-  Update.setMD5(md5);
+  Update.setMD5(req.md5);
   uiSuspend(false);  // 대기화면 중이면 복귀해서 진행률을 보여 준다
-  if (!transferReceive("@OTA", size, sink, progress)) {
+  if (!transferReceive("@OTA", req, sink, progress)) {
     Update.abort();
     uiShowAction("OTA fail");
     return;

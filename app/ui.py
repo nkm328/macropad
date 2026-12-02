@@ -11,7 +11,7 @@ from PySide6.QtGui import QKeyEvent, QMovie, QRegularExpressionValidator
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout,
                                QInputDialog, QLabel, QLineEdit, QMessageBox, QPlainTextEdit,
                                QPushButton, QStackedWidget, QTabBar, QTabWidget, QToolButton,
-                               QProgressBar, QSpinBox, QVBoxLayout, QWidget)
+                               QProgressBar, QSizePolicy, QSpinBox, QVBoxLayout, QWidget)
 
 from . import actions, config, media
 from .device_view import DeviceView
@@ -76,26 +76,15 @@ class KeyRecorder(QLineEdit):
         self.setPlaceholderText(HINT)
 
 
-class ActionEditor(QGroupBox):
-    """선택한 입력 하나의 이름과 동작을 편집한다."""
-
-    apply_requested = Signal(int, dict)  # 입력 번호, {"label":..., "action":...}
-    test_requested = Signal(dict)        # action
+class ActionFields(QWidget):
+    """동작 하나(종류 + 내용)를 편집하는 위젯. 짧게 누름/길게 누름에서 같이 쓴다."""
 
     def __init__(self) -> None:
-        super().__init__("편집")
-        self.idx = 0
-
-        self.label = QLineEdit()
-        self.label.setMaxLength(config.LABEL_MAX_LEN)
-        self.label.setValidator(QRegularExpressionValidator(QRegularExpression(r"[\x20-\x7E]*")))
-        self.label.setPlaceholderText(f"영문/숫자 {config.LABEL_MAX_LEN}자 (TFT 표시)")
-
+        super().__init__()
         self.type = QComboBox()
         for key, name in ACTION_TYPES:
             self.type.addItem(name, key)
 
-        # 동작 종류별 입력 위젯
         self.keys = KeyRecorder()
         rec = QPushButton("녹화")
         rec.clicked.connect(self.keys.start)
@@ -113,7 +102,7 @@ class ActionEditor(QGroupBox):
 
         self.text = QPlainTextEdit()
         self.text.setPlaceholderText("입력할 텍스트 (한글 가능)")
-        self.text.setFixedHeight(70)
+        self.text.setFixedHeight(60)
 
         self.run = QLineEdit()
         self.run.setPlaceholderText(r'예: notepad.exe  /  https://github.com  /  "C:\경로\a.exe" --옵션')
@@ -133,57 +122,39 @@ class ActionEditor(QGroupBox):
         self.pages = {"keys": keys_page, "text": self.text, "run": run_page, "media": self.media,
                       "none": QLabel("동작 없음")}
         for w in self.pages.values():
+            w.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
             self.stack.addWidget(w)
-        self.type.currentIndexChanged.connect(
-            lambda: self.stack.setCurrentWidget(self.pages[self.type.currentData()]))
+        self.stack.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
+        self.type.currentIndexChanged.connect(self._page_changed)
 
-        self.inherit_note = QLabel()
-        self.inherit_note.setStyleSheet("color: gray")
-
-        test_btn = QPushButton("테스트 실행")
-        test_btn.clicked.connect(self._test)
-        apply_btn = QPushButton("적용")
-        apply_btn.setDefault(True)
-        apply_btn.clicked.connect(self._apply)
-
-        form = QFormLayout()
-        form.addRow("화면 이름", self.label)
+        form = QFormLayout(self)
+        form.setContentsMargins(0, 0, 0, 0)
         form.addRow("동작 종류", self.type)
         form.addRow("내용", self.stack)
-        btns = QHBoxLayout()
-        btns.addStretch()
-        btns.addWidget(test_btn)
-        btns.addWidget(apply_btn)
-        lay = QVBoxLayout(self)
-        lay.addLayout(form)
-        lay.addWidget(self.inherit_note)
-        lay.addStretch()
-        lay.addLayout(btns)
 
-    def load(self, idx: int, inp: dict | None, inherited: bool) -> None:
-        self.idx = idx
-        self.setTitle(f"편집: {config.INPUT_NAMES[idx]}")
-        inp = inp or {"label": "", "action": {"type": "none", "value": ""}}
-        act = inp.get("action", {})
+    def _page_changed(self) -> None:
+        page = self.pages[self.type.currentData()]
+        self.stack.setCurrentWidget(page)
+        self.stack.setFixedHeight(page.sizeHint().height())  # 페이지마다 필요한 높이만 차지
+
+    def set_action(self, act: dict | None) -> None:
+        act = act or {"type": "none", "value": ""}
         t, v = act.get("type", "none"), act.get("value", "")
-        self.label.setText(inp.get("label", ""))
         self.type.setCurrentIndex(max(0, self.type.findData(t)))
         self.keys.setText(v if t == "keys" else "")
         self.text.setPlainText(v if t == "text" else "")
         self.run.setText(v if t == "run" else "")
         self.media.setCurrentIndex(max(0, self.media.findData(v if t == "media" else "vol_up")))
-        self.stack.setCurrentWidget(self.pages[self.type.currentData()])
-        self.inherit_note.setText("Default 프로필 설정을 따르는 중 (적용하면 이 프로필에 따로 저장)"
-                                  if inherited else "")
+        self._page_changed()
 
-    def current(self) -> dict:
+    def action(self) -> dict:
         t = self.type.currentData()
         v = {"keys": self.keys.text().strip(), "text": self.text.toPlainText(),
              "run": self.run.text().strip(), "media": self.media.currentData(), "none": ""}[t]
-        return {"label": self.label.text().strip(), "action": {"type": t, "value": v}}
+        return {"type": t, "value": v}
 
-    def _validate(self, inp: dict) -> str | None:
-        act = inp["action"]
+    @staticmethod
+    def validate(act: dict) -> str | None:
         if act["type"] == "keys":
             if not act["value"]:
                 return "단축키를 입력하세요."
@@ -195,26 +166,71 @@ class ActionEditor(QGroupBox):
             return "내용을 입력하세요."
         return None
 
+    def _browse(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "실행할 파일 선택")
+        if path:
+            self.run.setText(f'"{path}"' if " " in path else path)
+
+
+class ActionEditor(QGroupBox):
+    """선택한 입력 하나의 이름과 동작을 편집한다."""
+
+    apply_requested = Signal(int, dict)  # 입력 번호, {"label", "action"}
+    test_requested = Signal(dict)        # action
+
+    def __init__(self) -> None:
+        super().__init__("편집")
+        self.idx = 0
+
+        self.label = QLineEdit()
+        self.label.setMaxLength(config.LABEL_MAX_LEN)
+        self.label.setValidator(QRegularExpressionValidator(QRegularExpression(r"[\x20-\x7E]*")))
+        self.label.setPlaceholderText(f"영문/숫자 {config.LABEL_MAX_LEN}자 (TFT 표시)")
+        self.main = ActionFields()
+
+        test_btn = QPushButton("테스트 실행")
+        test_btn.clicked.connect(self._test)
+        apply_btn = QPushButton("적용")
+        apply_btn.setDefault(True)
+        apply_btn.clicked.connect(self._apply)
+
+        name_form = QFormLayout()
+        name_form.addRow("화면 이름", self.label)
+        btns = QHBoxLayout()
+        btns.addStretch()
+        btns.addWidget(test_btn)
+        btns.addWidget(apply_btn)
+        lay = QVBoxLayout(self)
+        lay.addLayout(name_form)
+        lay.addWidget(self.main)
+        lay.addStretch()
+        lay.addLayout(btns)
+
+    def load(self, idx: int, inp: dict | None, inherited: bool = False) -> None:
+        self.idx = idx
+        self.setTitle(f"편집: {config.INPUT_NAMES[idx]}")
+        inp = inp or {}
+        self.label.setText(inp.get("label", ""))
+        self.main.set_action(inp.get("action"))
+
+    def current(self) -> dict:
+        return {"label": self.label.text().strip(), "action": self.main.action()}
+
     def _apply(self) -> None:
         inp = self.current()
-        err = self._validate(inp)
+        err = ActionFields.validate(inp["action"])
         if err:
             QMessageBox.warning(self, "Macropad", err)
             return
         self.apply_requested.emit(self.idx, inp)
 
     def _test(self) -> None:
-        inp = self.current()
-        err = self._validate(inp)
+        act = self.main.action()
+        err = ActionFields.validate(act)
         if err:
             QMessageBox.warning(self, "Macropad", err)
             return
-        self.test_requested.emit(inp["action"])
-
-    def _browse(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, "실행할 파일 선택")
-        if path:
-            self.run.setText(f'"{path}"' if " " in path else path)
+        self.test_requested.emit(act)
 
 
 class ProfileTabs(QWidget):
@@ -270,6 +286,7 @@ class SettingsPage(QWidget):
     """설정 탭: 펌웨어 업데이트."""
 
     ota_requested = Signal(str)  # 펌웨어 파일 경로
+    accel_changed = Signal(bool)
 
     def __init__(self) -> None:
         super().__init__()
@@ -302,8 +319,11 @@ class SettingsPage(QWidget):
         bl.addWidget(self.result)
 
         self.board_version = QLabel("보드 펌웨어: -")
+        self.accel = QCheckBox("엔코더 가속: 왼쪽 엔코더를 빠르게 돌리면 동작을 2~3번 반복 실행")
+        self.accel.toggled.connect(self.accel_changed)
         lay = QVBoxLayout(self)
         lay.addWidget(self.board_version)
+        lay.addWidget(self.accel)
         lay.addWidget(box)
         lay.addStretch()
         self.fw_path.textChanged.connect(self._show_info)

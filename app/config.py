@@ -26,6 +26,7 @@ DEFAULT_CONFIG: dict = {
     "port": "auto",
     "idle": {"seconds": 300, "wake_executes": False, "media": ""},
     "active": 0,  # 현재 프로필 번호 (오른쪽 엔코더 / 탭으로 전환)
+    "encoder_accel": True,  # 왼쪽 엔코더를 빠르게 돌리면 동작 반복
     "profiles": [
         {
             "name": "Default",
@@ -61,6 +62,8 @@ def load() -> dict:
     for p in cfg["profiles"]:
         p.pop("match", None)  # 구버전(창 기준 자동 전환) 항목 제거
         p.setdefault("inputs", {})
+        for inp in p["inputs"].values():
+            inp.pop("long", None)  # 제거된 길게 누르기 설정
     cfg["active"] = max(0, min(int(cfg.get("active", 0)), len(cfg["profiles"]) - 1))
     idle = cfg.setdefault("idle", {})
     secs = int(idle.get("seconds", 300))
