@@ -2,7 +2,7 @@
   (version "D")
   (design
     (source "schematic.py")
-    (date "12/02/2026 11:33 PM")
+    (date "12/05/2026 01:17 AM")
     (tool "SKiDL (2.3.0)")
     (sheet
       (number 1)
@@ -644,14 +644,14 @@
       (tstamps "e3f17837-5134-57b2-940b-419ac74e7fde"))
     (comp
       (ref "H1")
-      (value "M2")
+      (value "M3")
       (description "Mounting Hole without connection")
-      (footprint "MountingHole:MountingHole_2.2mm_M2")
+      (footprint "MountingHole:MountingHole_3.2mm_M3")
       (fields
         (field
           (name "Description") "Mounting Hole without connection")
         (field
-          (name "Footprint") "MountingHole:MountingHole_2.2mm_M2")
+          (name "Footprint") "MountingHole:MountingHole_3.2mm_M3")
         (field
           (name "Datasheet") "~")
         (field
@@ -668,14 +668,14 @@
       (tstamps "1806b417-284c-5a8d-8bcb-28546ee7c3cd"))
     (comp
       (ref "H2")
-      (value "M2")
+      (value "M3")
       (description "Mounting Hole without connection")
-      (footprint "MountingHole:MountingHole_2.2mm_M2")
+      (footprint "MountingHole:MountingHole_3.2mm_M3")
       (fields
         (field
           (name "Description") "Mounting Hole without connection")
         (field
-          (name "Footprint") "MountingHole:MountingHole_2.2mm_M2")
+          (name "Footprint") "MountingHole:MountingHole_3.2mm_M3")
         (field
           (name "Datasheet") "~")
         (field
@@ -692,14 +692,14 @@
       (tstamps "a358ba4a-082f-5cda-8952-2944d0e488aa"))
     (comp
       (ref "H3")
-      (value "M2")
+      (value "M3")
       (description "Mounting Hole without connection")
-      (footprint "MountingHole:MountingHole_2.2mm_M2")
+      (footprint "MountingHole:MountingHole_3.2mm_M3")
       (fields
         (field
           (name "Description") "Mounting Hole without connection")
         (field
-          (name "Footprint") "MountingHole:MountingHole_2.2mm_M2")
+          (name "Footprint") "MountingHole:MountingHole_3.2mm_M3")
         (field
           (name "Datasheet") "~")
         (field
@@ -716,14 +716,14 @@
       (tstamps "33998dd9-6f41-56a8-acfb-fd0a6e269913"))
     (comp
       (ref "H4")
-      (value "M2")
+      (value "M3")
       (description "Mounting Hole without connection")
-      (footprint "MountingHole:MountingHole_2.2mm_M2")
+      (footprint "MountingHole:MountingHole_3.2mm_M3")
       (fields
         (field
           (name "Description") "Mounting Hole without connection")
         (field
-          (name "Footprint") "MountingHole:MountingHole_2.2mm_M2")
+          (name "Footprint") "MountingHole:MountingHole_3.2mm_M3")
         (field
           (name "Datasheet") "~")
         (field
@@ -738,6 +738,54 @@
         (tstamps "/"))
       (component_classes)
       (tstamps "03ee72a4-2c27-5141-9e16-c51f9ab0154f"))
+    (comp
+      (ref "H5")
+      (value "M3")
+      (description "Mounting Hole without connection")
+      (footprint "MountingHole:MountingHole_3.2mm_M3")
+      (fields
+        (field
+          (name "Description") "Mounting Hole without connection")
+        (field
+          (name "Footprint") "MountingHole:MountingHole_3.2mm_M3")
+        (field
+          (name "Datasheet") "~")
+        (field
+          (name "SKiDL Tag") "H5_1")
+        (field
+          (name "SKiDL Line") "schematic.py:36"))
+      (libsource
+        (lib "Mechanical")
+        (part "MountingHole"))
+      (sheetpath
+        (names "/")
+        (tstamps "/"))
+      (component_classes)
+      (tstamps "2cee9495-3e57-5773-821b-c62a4ccb395d"))
+    (comp
+      (ref "H6")
+      (value "M3")
+      (description "Mounting Hole without connection")
+      (footprint "MountingHole:MountingHole_3.2mm_M3")
+      (fields
+        (field
+          (name "Description") "Mounting Hole without connection")
+        (field
+          (name "Footprint") "MountingHole:MountingHole_3.2mm_M3")
+        (field
+          (name "Datasheet") "~")
+        (field
+          (name "SKiDL Tag") "H6_1")
+        (field
+          (name "SKiDL Line") "schematic.py:36"))
+      (libsource
+        (lib "Mechanical")
+        (part "MountingHole"))
+      (sheetpath
+        (names "/")
+        (tstamps "/"))
+      (component_classes)
+      (tstamps "34887cee-d222-5a28-a74a-5deb37c28a10"))
     (comp
       (ref "J1")
       (value "USB-C")
@@ -764,14 +812,14 @@
       (tstamps "020d0b17-7cc6-5f74-9b5d-2c7a0253382c"))
     (comp
       (ref "J2")
-      (value "TFT FPC")
-      (description "Generic connectable mounting pin connector, single row, 01x10, script generated (kicad-library-utils/schlib/autogen/connector/)")
-      (footprint "Connector_FFC-FPC:Hirose_FH12-10S-0.5SH_1x10-1MP_P0.50mm_Horizontal")
+      (value "TFT module")
+      (description "Generic connector, single row, 01x08, script generated (kicad-library-utils/schlib/autogen/connector/)")
+      (footprint "Connector_PinSocket_2.54mm:PinSocket_1x08_P2.54mm_Vertical")
       (fields
         (field
-          (name "Description") "Generic connectable mounting pin connector, single row, 01x10, script generated (kicad-library-utils/schlib/autogen/connector/)")
+          (name "Description") "Generic connector, single row, 01x08, script generated (kicad-library-utils/schlib/autogen/connector/)")
         (field
-          (name "Footprint") "Connector_FFC-FPC:Hirose_FH12-10S-0.5SH_1x10-1MP_P0.50mm_Horizontal")
+          (name "Footprint") "Connector_PinSocket_2.54mm:PinSocket_1x08_P2.54mm_Vertical")
         (field
           (name "Datasheet") "~")
         (field
@@ -779,8 +827,8 @@
         (field
           (name "SKiDL Line") "schematic.py:36"))
       (libsource
-        (lib "Connector_Generic_MountingPin")
-        (part "Conn_01x10_MountingPin"))
+        (lib "Connector_Generic")
+        (part "Conn_01x08"))
       (sheetpath
         (names "/")
         (tstamps "/"))
@@ -858,30 +906,6 @@
         (tstamps "/"))
       (component_classes)
       (tstamps "839c8174-9f80-55b2-8e19-e8d2a5be4b23"))
-    (comp
-      (ref "R12")
-      (value "56")
-      (description "Resistor")
-      (footprint "Resistor_SMD:R_0805_2012Metric")
-      (fields
-        (field
-          (name "Description") "Resistor")
-        (field
-          (name "Footprint") "Resistor_SMD:R_0805_2012Metric")
-        (field
-          (name "Datasheet") "~")
-        (field
-          (name "SKiDL Tag") "R_56_1")
-        (field
-          (name "SKiDL Line") "schematic.py:36"))
-      (libsource
-        (lib "Device")
-        (part "R"))
-      (sheetpath
-        (names "/")
-        (tstamps "/"))
-      (component_classes)
-      (tstamps "e5f0ba63-e1d6-58b5-b808-a57940fda6da"))
     (comp
       (ref "R2")
       (value "5.1k")
@@ -1508,10 +1532,6 @@
         (pin "1")
         (pintype "PASSIVE"))
       (node
-        (ref "C22")
-        (pin "1")
-        (pintype "PASSIVE"))
-      (node
         (ref "C3")
         (pin "1")
         (pintype "PASSIVE"))
@@ -1538,10 +1558,6 @@
       (node
         (ref "C9")
         (pin "1")
-        (pintype "PASSIVE"))
-      (node
-        (ref "J2")
-        (pin "7")
         (pintype "PASSIVE"))
       (node
         (ref "J2")
@@ -1620,11 +1636,15 @@
         (pin "1")
         (pintype "PASSIVE"))
       (node
+        (ref "C22")
+        (pin "1")
+        (pintype "PASSIVE"))
+      (node
         (ref "F1")
         (pin "2")
         (pintype "PASSIVE"))
       (node
-        (ref "R12")
+        (ref "J2")
         (pin "1")
         (pintype "PASSIVE"))
       (node
@@ -1873,15 +1893,7 @@
         (pintype "PASSIVE"))
       (node
         (ref "J2")
-        (pin "6")
-        (pintype "PASSIVE"))
-      (node
-        (ref "J2")
-        (pin "9")
-        (pintype "PASSIVE"))
-      (node
-        (ref "J2")
-        (pin "MP")
+        (pin "2")
         (pintype "PASSIVE"))
       (node
         (ref "R1")
@@ -2197,7 +2209,7 @@
       (class "Default")
       (node
         (ref "J2")
-        (pin "5")
+        (pin "3")
         (pintype "PASSIVE"))
       (node
         (ref "U1")
@@ -2209,7 +2221,7 @@
       (class "Default")
       (node
         (ref "J2")
-        (pin "1")
+        (pin "5")
         (pintype "PASSIVE"))
       (node
         (ref "U1")
@@ -2217,18 +2229,6 @@
         (pintype "BIDIRECTIONAL")))
     (net
       (code 32)
-      (name "TFT_LED_A")
-      (class "Default")
-      (node
-        (ref "J2")
-        (pin "10")
-        (pintype "PASSIVE"))
-      (node
-        (ref "R12")
-        (pin "2")
-        (pintype "PASSIVE")))
-    (net
-      (code 33)
       (name "TFT_RESET")
       (class "Default")
       (node
@@ -2240,31 +2240,31 @@
         (pin "31")
         (pintype "BIDIRECTIONAL")))
     (net
-      (code 34)
+      (code 33)
       (name "TFT_SCK")
       (class "Default")
       (node
         (ref "J2")
-        (pin "2")
+        (pin "7")
         (pintype "PASSIVE"))
       (node
         (ref "U1")
         (pin "29")
         (pintype "BIDIRECTIONAL")))
     (net
-      (code 35)
+      (code 34)
       (name "TFT_SDA")
       (class "Default")
       (node
         (ref "J2")
-        (pin "3")
+        (pin "6")
         (pintype "PASSIVE"))
       (node
         (ref "U1")
         (pin "30")
         (pintype "BIDIRECTIONAL")))
     (net
-      (code 36)
+      (code 35)
       (name "USB_DM")
       (class "Default")
       (node
@@ -2276,7 +2276,7 @@
         (pin "46")
         (pintype "BIDIRECTIONAL")))
     (net
-      (code 37)
+      (code 36)
       (name "USB_DM_C")
       (class "Default")
       (node
@@ -2300,7 +2300,7 @@
         (pin "6")
         (pintype "PASSIVE")))
     (net
-      (code 38)
+      (code 37)
       (name "USB_DP")
       (class "Default")
       (node
@@ -2312,7 +2312,7 @@
         (pin "47")
         (pintype "BIDIRECTIONAL")))
     (net
-      (code 39)
+      (code 38)
       (name "USB_DP_C")
       (class "Default")
       (node
@@ -2336,7 +2336,7 @@
         (pin "4")
         (pintype "PASSIVE")))
     (net
-      (code 40)
+      (code 39)
       (name "VBUS")
       (class "Default")
       (node
@@ -2360,7 +2360,7 @@
         (pin "B9")
         (pintype "PASSIVE")))
     (net
-      (code 41)
+      (code 40)
       (name "XIN")
       (class "Default")
       (node
@@ -2376,7 +2376,7 @@
         (pin "1")
         (pintype "PASSIVE")))
     (net
-      (code 42)
+      (code 41)
       (name "XOUT_X")
       (class "Default")
       (node

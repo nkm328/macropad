@@ -36,7 +36,6 @@ LCSC = {
     ("27", "R_0402_1005Metric"): ("C25100", "0402WGF270JTCE"),
     ("1k", "R_0402_1005Metric"): ("C11702", "0402WGF1001TCE"),
     ("10k", "R_0402_1005Metric"): ("C25744", "0402WGF1002TCE"),
-    ("56", "R_0805_2012Metric"): ("C137507", "RC0805FR-0756RL"),
     ("500mA", "Fuse_1206_3216Metric"): ("C20799", "SMD1206P050TF"),
     ("RP2040", "QFN-56-1EP_7x7mm_P0.4mm_EP3.2x3.2mm"): ("C2040", "RP2040"),
     ("AP2112K-3.3", "SOT-23-5"): ("C51118", "AP2112K-3.3TRG1"),
@@ -44,13 +43,12 @@ LCSC = {
     ("W25Q64JVSSIQ", "SOIC-8_5.3x5.3mm_P1.27mm"): ("C179171", "W25Q64JVSSIQ"),
     ("12MHz", "Crystal_SMD_3225-4Pin_3.2x2.5mm"): ("C9002", "X322512MSB4SI"),
     ("USB-C", "USB_C_Receptacle_HRO_TYPE-C-31-M-12"): ("C165948", "TYPE-C-31-M-12"),
-    ("TFT FPC", "Hirose_FH12-10S-0.5SH_1x10-1MP_P0.50mm_Horizontal"): ("C506791", "FH12-10S-0.5SH(55)"),
     ("BOOTSEL", "SW_SPST_EVQP7A"): ("C79167", "EVQP7A01P"),
     ("RESET", "SW_SPST_EVQP7A"): ("C79167", "EVQP7A01P"),
 }
 
 # 업체 조립에서 빼고 직접 납땜하는 부품 (스루홀), 부품이 아닌 것
-HAND_SOLDER = {"SW1", "SW2", "SW3", "SW4", "SW5", "SW6", "ENC1", "ENC2"}
+HAND_SOLDER = {"SW1", "SW2", "SW3", "SW4", "SW5", "SW6", "ENC1", "ENC2", "J2"}
 NOT_PARTS_PREFIX = ("H", "TP")
 
 
@@ -150,7 +148,9 @@ def export_bom_cpl(board):
         w = csv.writer(f)
         w.writerow(["Designator", "Comment", "Footprint", "Note"])
         for ref, val, fpn in sorted(hand, key=lambda x: ref_key(x[0])):
-            note = "체리 MX2A 저소음 적축 (스루홀)" if ref.startswith("SW") else "EC11 엔코더 6mm D축 (스루홀)"
+            note = ("체리 MX2A 저소음 적축 (스루홀)" if ref.startswith("SW") else
+                    "1x8 2.54mm 암 헤더 소켓 (1.8\" ST7735 TFT 모듈을 꽂음, 헤더 왼쪽일 때 위 LED, 아래 VCC)"
+                    if ref == "J2" else "EC11 엔코더 6mm D축 (스루홀)")
             w.writerow([ref, val, fpn, note])
 
     # CPL: JLCPCB 양식 (Designator, Mid X, Mid Y, Layer, Rotation). Y는 위쪽이 + (KiCad와 반대)

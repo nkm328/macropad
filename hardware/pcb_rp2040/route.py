@@ -58,20 +58,24 @@ def main() -> None:
     for z in list(board.Zones()):
         board.Remove(z)
 
-    if not pcbnew.ExportSpecctraDSN(board, str(DSN)):
-        sys.exit("DSN 내보내기 실패")
-    print("DSN:", DSN.name)
+    # FR_REUSE=1: 배치가 그대로일 때 이전 배선 결과(SES)를 다시 가져온다 (Freerouting 생략)
+    if os.environ.get("FR_REUSE") == "1" and SES.exists():
+        print("SES 재사용:", SES.name)
+    else:
+        if not pcbnew.ExportSpecctraDSN(board, str(DSN)):
+            sys.exit("DSN 내보내기 실패")
+        print("DSN:", DSN.name)
 
-    if SES.exists():
-        SES.unlink()
-    cmd = ["java", "-jar", str(JAR), "-da",
-           "-de", str(DSN), "-do", str(SES), "-mp", str(PASSES), "-mt", "1"]
-    print("routing:", " ".join(cmd[-6:]))
-    r = subprocess.run(cmd, capture_output=True, text=True, timeout=1800)
-    tail = (r.stdout + r.stderr).strip().splitlines()[-8:]
-    print("\n".join("  fr> " + x for x in tail))
-    if not SES.exists():
-        sys.exit("Freerouting 결과(SES)가 없습니다")
+        if SES.exists():
+            SES.unlink()
+        cmd = ["java", "-jar", str(JAR), "-da",
+               "-de", str(DSN), "-do", str(SES), "-mp", str(PASSES), "-mt", "1"]
+        print("routing:", " ".join(cmd[-6:]))
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=1800)
+        tail = (r.stdout + r.stderr).strip().splitlines()[-8:]
+        print("\n".join("  fr> " + x for x in tail))
+        if not SES.exists():
+            sys.exit("Freerouting 결과(SES)가 없습니다")
 
     if not pcbnew.ImportSpecctraSES(board, str(SES)):
         sys.exit("SES 가져오기 실패")

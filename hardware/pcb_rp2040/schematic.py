@@ -4,7 +4,7 @@
     python schematic.py
 
 구성: RP2040 + 4MB QSPI 플래시 + 12MHz 크리스탈 / USB-C(USB 2.0) + ESD + 폴리퓨즈 / 3.3V LDO /
-      MX 키 6개 / EC11 엔코더 2개 / 1.8" TFT 패널(10핀 FPC, 백라이트 상시 켜짐) / BOOTSEL·RESET 사이드 버튼 / SWD 패드
+      MX 키 6개 / EC11 엔코더 2개 / 1.8" ST7735 TFT 모듈(8핀 헤더를 암 헤더 소켓에 꽂음, 백라이트 상시 켜짐) / BOOTSEL·RESET 사이드 버튼 / SWD 패드
 RP2040 주변 회로는 Raspberry Pi "Hardware design with RP2040" 최소 설계 기준.
 핀 배치는 docs/rp2040-plan.md 2절과 같다.
 """
@@ -229,50 +229,31 @@ for idx, (ref, pa, pb, ps) in enumerate((("ENC1", 6, 7, 8), ("ENC2", 9, 10, 11))
         cd[1] += net
         cd[2] += gnd
 
-# ===================== TFT 패널 (Raystar RFA180G-ALW-DNN, 10핀 0.5mm FPC) =====================
-# 데이터시트 핀 정의: 1 LED+, 2 LED-, 3 SPI4W, 4 VCC, 5 GND, 6 CS, 7 RST, 8 SDA, 9 SCL, 10 D/C
-# VCC 2.5~3.7V -> 3.3V. SPI4W=1 -> 4선식 SPI. 패널 FPC는 0.3mm 두께(보강판), 0.5mm 피치 ZIF 커넥터에 꽂는다.
-#
-# 커넥터: Hirose FH12-10S-0.5SH(55) = 아래쪽 접점 (위쪽 접점은 FH12A).
-# 조립 방향: 패널(화면 위)이 케이스에 고정되고, FPC가 패널 오른쪽 끝에서 아래로 꺾여 패널 밑으로 되감겨
-#            입구가 오른쪽(+x)인 J2에 꽂힌다 -> 패널 앞면 쪽 FPC 접점이 아래를 향하므로 아래쪽 접점 커넥터.
-#            (전제: 패널 FPC의 금속 접점이 화면과 같은 면. 실물 확인 필요, 반대면이면 FH12A로 교체)
-# 핀 순서: 가로 배치(FPC 오른쪽)에서 패널 1번 핀은 위쪽, 되감겨도 위아래 위치가 유지된다.
-#          J2(90° 회전)의 1번 패드는 아래쪽이므로 커넥터 패드 k = 패널 핀 (11 - k).
-J2 = part("Connector_Generic_MountingPin", "Conn_01x10_MountingPin", "TFT FPC", "Connector_FFC-FPC:Hirose_FH12-10S-0.5SH_1x10-1MP_P0.50mm_Horizontal",
-          "FH12-10S-0.5SH(55)", "J2")
-
-
-def panel_pin(n: int):
-    """패널 FPC 핀 번호 -> J2 패드 (핀 순서 반전)."""
-    return J2[11 - n]
-
-
-tft_led_a = Net("TFT_LED_A")
-panel_pin(1).__iadd__(tft_led_a)   # LED+
-panel_pin(2).__iadd__(gnd)         # LED- (백라이트 상시 켜짐)
-panel_pin(3).__iadd__(v3)          # SPI4W = 1 (4선식)
-panel_pin(4).__iadd__(v3)          # VCC
-panel_pin(5).__iadd__(gnd)         # GND
-J2["MountPin"] += gnd  # 커넥터 고정 패드
-for pin, (name, gp) in zip((6, 7, 8, 9, 10), {"CS": 17, "RESET": 20, "SDA": 19, "SCK": 18, "DC": 16}.items()):
+# ===================== TFT 모듈 (1.8" ST7735 128x160, KMR-1.8 계열 빨간 보드, 8핀 2.54mm 헤더) =====================
+# 시제품(ESP32 빵판)에서 동작 확인한 모듈을 그대로 꽂는다. PCB에는 1x8 암 헤더 소켓(J2)만 단다.
+# 모듈 핀(실크 순서): 1 VCC, 2 GND, 3 CS, 4 RESET, 5 A0, 6 SDA, 7 SCK, 8 LED
+#   VCC: 5V (모듈 J1 열림 상태 = 모듈 AMS1117이 3.3V 생성, 시제품과 같음). J1을 쇼트한 모듈이면 VCC에 5V 금지.
+#   LED: 백라이트, 3.3V 직결로 상시 켜짐 (시제품과 같음)
+#   로직: 3.3V (RP2040 직결)
+# 조립: 모듈 화면이 위, 헤더가 화면 왼쪽(시제품 빵판과 같은 방향) -> 위쪽 끝 LED, 아래쪽 끝 VCC.
+#       반대쪽 끝은 케이스 윗판이 받친다.
+J2 = part("Connector_Generic", "Conn_01x08", "TFT module", "Connector_PinSocket_2.54mm:PinSocket_1x08_P2.54mm_Vertical",
+          "PinSocket_1x08_2.54mm", "J2")
+J2[1] += v5               # VCC
+J2[2] += gnd              # GND
+J2[8] += v3               # LED (백라이트 상시 켜짐)
+for pin, (name, gp) in zip((3, 4, 5, 6, 7), {"CS": 17, "RESET": 20, "DC": 16, "SDA": 19, "SCK": 18}.items()):
     n = Net(f"TFT_{name}")
     U1[f"GPIO{gp}"] += n
-    panel_pin(pin).__iadd__(n)
-c = C("1uF", mpn="CL05A105KA5NQNC")  # 패널 전원 디커플링 (커넥터 가까이)
-c[1] += v3
+    J2[pin] += n
+c = C("1uF", mpn="CL05A105KA5NQNC")  # 모듈 전원(5V) 디커플링 (소켓 가까이)
+c[1] += v5
 c[2] += gnd
 
-# 백라이트: 항상 켜짐 (켜고 끄는 회로 없음). LED 1개 (Vf 2.9~3.4V, 권장 40mA, 최대값 표기 없음)
-# 5V -> 56Ω -> LED+, LED- -> GND. Vf·USB 전압 편차 포함 약 29~42mA (47Ω이면 최대 약 50mA로 권장값 초과)
-# 저항 소비 최대 약 0.1W -> 0603(0.1W) 대신 0805(0.125W)
-r_bl = part("Device", "R", "56", "Resistor_SMD:R_0805_2012Metric", "RC0805FR-0756RL")
-r_bl[1] += v5
-r_bl[2] += tft_led_a
-
 # ===================== 기구 =====================
-for i in range(4):
-    part("Mechanical", "MountingHole", "M2", "MountingHole:MountingHole_2.2mm_M2", ref=f"H{i + 1}")
+# 케이스 고정: M3 6개 (네 모서리 + 키 영역이 휘지 않게 좌우 가운데). 3D 프린팅 케이스의 열압입 인서트용
+for i in range(6):
+    part("Mechanical", "MountingHole", "M3", "MountingHole:MountingHole_3.2mm_M3", ref=f"H{i + 1}")
 
 # 남는 GPIO는 연결하지 않음 (GP12~15, GP21~29) -> ERC 미연결 경고 제외
 for gp in (12, 13, 14, 15, 21, 22, 23, 24, 25, 26, 27, 28, 29):
