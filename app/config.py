@@ -10,6 +10,7 @@ from pathlib import Path
 INPUT_COUNT = 9  # 0~5 = KEY1~6, 6 = 엔코더 시계, 7 = 반시계, 8 = 누르기
 INPUT_NAMES = ["KEY1", "KEY2", "KEY3", "KEY4", "KEY5", "KEY6", "ENC CW", "ENC CCW", "ENC PUSH"]
 LABEL_MAX_LEN = 7  # TFT 키 칸에 들어가는 길이 (펌웨어 LABEL_MAX_LEN과 같음)
+MAX_PROFILES = 16  # 프로필 최대 개수 (탭 바와 엔코더 전환의 사용성 기준)
 IDLE_MIN_SECONDS = 60  # 대기화면 최소 대기 시간 (펌웨어 idle.cpp와 같음)
 # 오른쪽(프로필) 엔코더 이벤트 번호 (펌웨어 main.cpp와 같음)
 EV_PROFILE_NEXT, EV_PROFILE_PREV, EV_PROFILE_HOME = 9, 10, 11

@@ -49,6 +49,12 @@ KEYS = {
 KEYS.update({f"f{i}": 0x6F + i for i in range(1, 25)})  # F1=0x70 ... F24=0x87
 KEYS.update({chr(c): ord(chr(c).upper()) for c in range(ord("a"), ord("z") + 1)})
 KEYS.update({str(d): 0x30 + d for d in range(10)})
+# 기호 키 (US 배열 기준 VK_OEM_*). "+"는 구분자라 이름으로 쓴다: ctrl+plus
+_OEM = {"plus": 0xBB, "minus": 0xBD, "period": 0xBE, "comma": 0xBC, "semicolon": 0xBA, "slash": 0xBF,
+        "backquote": 0xC0, "lbracket": 0xDB, "backslash": 0xDC, "rbracket": 0xDD, "quote": 0xDE}
+KEYS.update(_OEM)
+KEYS.update({"=": 0xBB, "-": 0xBD, ".": 0xBE, ",": 0xBC, ";": 0xBA, "/": 0xBF, "`": 0xC0,
+             "[": 0xDB, "\\": 0xDC, "]": 0xDD, "'": 0xDE})
 MEDIA = {"next": 0xB0, "prev": 0xB1, "stop": 0xB2, "play_pause": 0xB3,
          "mute": 0xAD, "vol_down": 0xAE, "vol_up": 0xAF}
 EXTENDED = {0x2E, 0x2D, 0x24, 0x23, 0x21, 0x22, 0x26, 0x28, 0x25, 0x27, 0x5B, *MEDIA.values()}

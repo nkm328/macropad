@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import logging
 import sys
 import tempfile
@@ -9,31 +10,47 @@ import time
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
-from PySide6.QtCore import QLockFile, QObject, Qt, Signal
-from PySide6.QtGui import QAction, QColor, QFont, QIcon, QPainter, QPixmap
+from PySide6.QtCore import QByteArray, QLockFile, QObject, Qt, Signal
+from PySide6.QtGui import QAction, QIcon, QPainter, QPixmap
+from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
-from . import actions, config
+from . import actions, config, keyicon
 from .device import Device
 from .hotkeys import HotkeyThread
+from .theme import apply_theme
 from .ui import MainWindow
 
 log = logging.getLogger("macropad")
 
 
-def make_icon(color: str) -> QIcon:
-    pm = QPixmap(64, 64)
-    pm.fill(Qt.transparent)
-    p = QPainter(pm)
-    p.setRenderHint(QPainter.Antialiasing)
-    p.setBrush(QColor(color))
-    p.setPen(Qt.NoPen)
-    p.drawRoundedRect(4, 4, 56, 56, 14, 14)
-    p.setPen(QColor("white"))
-    p.setFont(QFont("Segoe UI", 30, QFont.Bold))
-    p.drawText(pm.rect(), Qt.AlignCenter, "M")
-    p.end()
-    return QIcon(pm)
+ASSETS_DIR = Path(__file__).resolve().parent / "assets"
+
+
+def make_app_icon(connected: bool = True) -> QIcon:
+    """앱/트레이 아이콘 생성 (연결 시 컬러 그라데이션, 미연결 시 모노톤)."""
+    svg_path = ASSETS_DIR / "macropad_icon.svg"
+    if not svg_path.exists():
+        return QIcon(str(ASSETS_DIR / "macropad.ico"))
+    svg_text = svg_path.read_text(encoding="utf-8")
+    if not connected:
+        svg_text = (
+            svg_text.replace("#5CEAE4", "#8A92A0")
+            .replace("#56AEF7", "#6B7280")
+            .replace("#847BF6", "#525866")
+        )
+    renderer = QSvgRenderer(QByteArray(svg_text.encode("utf-8")))
+    icon = QIcon()
+    for size in (16, 24, 32, 48, 64, 128, 256):
+        pm = QPixmap(size, size)
+        pm.fill(Qt.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        p.setRenderHint(QPainter.SmoothPixmapTransform, True)
+        renderer.render(p)
+        p.end()
+        icon.addPixmap(pm)
+    return icon
 
 
 class QtLogHandler(logging.Handler, QObject):
@@ -61,7 +78,10 @@ class App(QObject):
         self.window.config_changed.connect(self.on_config_changed)
         self.window.profile_activated.connect(self.set_profile)
         self.window.test_requested.connect(actions.execute)
-        self.icons = {"on": make_icon("#16a34a"), "off": make_icon("#6b7280")}
+        app_icon = make_app_icon(connected=True)
+        self.qapp.setWindowIcon(app_icon)
+        self.window.setWindowIcon(app_icon)
+        self.icons = {"on": app_icon, "off": make_app_icon(connected=False)}
 
         self.tray = QSystemTrayIcon(self.icons["off"])
         menu = QMenu()
@@ -95,6 +115,10 @@ class App(QObject):
         idle.send_requested.connect(self.send_idle_image)
         idle.preview_requested.connect(lambda: self.device.send("@IDLE now"))
         idle.settings_changed.connect(self.on_idle_settings)
+        self._icon_data: dict[int, tuple[str, bytes]] = {}  # 키 -> (해시, RGB565) 마지막으로 보낸 아이콘
+        self.board_version: str | None = None
+        self.device.icon_needed.connect(self.on_icon_needed)
+        self.device.icon_done.connect(lambda k, ok, msg: None if ok else log.warning("KEY%d 아이콘 전송 실패: %s", k + 1, msg))
         self.device.start()
 
         self.hotkeys = HotkeyThread()
@@ -124,6 +148,8 @@ class App(QObject):
         self._last_hello = now
         log.info("보드 부팅 완료 (펌웨어 %s)", version or "?")
         self.window.settings.set_board_version(version)
+        self.board_version = version or None
+        self.window.set_icon_support(self.icons_supported())
         self.push_profile()
         self.push_idle_settings()
 
@@ -176,6 +202,38 @@ class App(QObject):
         self.device.send(f"@PROFILE {name}")
         for i in range(config.INPUT_COUNT):
             self.device.send(f"@LABEL {i} {config.label_for(self.cfg, a, i)}")
+        self.push_icons()
+
+    def icons_supported(self) -> bool | None:
+        """키 아이콘은 펌웨어 0.7.0부터. 버전을 아직 모르면 None."""
+        if not self.board_version:
+            return None
+        try:
+            return tuple(int(x) for x in self.board_version.split(".")[:3]) >= (0, 7, 0)
+        except ValueError:
+            return None
+
+    def push_icons(self) -> None:
+        """키 칸 아이콘: 해시만 먼저 보내고, 보드 캐시에 없으면(@ICONSET NEED) 데이터를 보낸다."""
+        if self.icons_supported() is False:  # 이전 펌웨어는 아이콘 명령을 모른다
+            return
+        a = self.cfg["active"]
+        self.device.cancel_icons()  # 이전 프로필의 대기 중인 아이콘은 버린다
+        self._icon_data.clear()
+        for i in range(keyicon.KEY_CELLS):
+            inp = config.resolve_input(self.cfg, a, i)
+            data = keyicon.icon_bytes(keyicon.display_of(inp), (inp or {}).get("label", ""))
+            if data is None:
+                self.device.send(f"@ICONSET {i} -")
+                continue
+            h = keyicon.icon_hash(data)
+            self._icon_data[i] = (h, data)
+            self.device.send(f"@ICONSET {i} {h}")
+
+    def on_icon_needed(self, key: int, h: str) -> None:
+        item = self._icon_data.get(key)
+        if item and item[0] == h:
+            self.device.request_icon(key, h, item[1])
 
     def on_accel_changed(self, on: bool) -> None:
         self.cfg["encoder_accel"] = on
@@ -237,6 +295,7 @@ class App(QObject):
         self.window.activateWindow()
 
     def quit(self) -> None:
+        self.window.flush_save()  # 자동 저장 대기 중인 변경 사항
         self.hotkeys.stop()
         self.device.stop()
         self.tray.hide()
@@ -262,8 +321,14 @@ def setup_logging() -> QtLogHandler:
 
 
 def main() -> int:
+    if sys.platform == "win32":
+        try:
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Macropad.App")
+        except Exception:
+            pass
     qapp = QApplication(sys.argv)
     qapp.setQuitOnLastWindowClosed(False)
+    apply_theme(qapp)
 
     lock = QLockFile(str(Path(tempfile.gettempdir()) / "macropad-app.lock"))
     if not lock.tryLock(100):
