@@ -3,6 +3,7 @@
 #include <TFT_eSPI.h>
 
 #include "keymap.h"
+#include "icons.h"
 #include "labels.h"
 
 // 가로 모드 160x128
@@ -36,6 +37,14 @@ bool keyDown[KEY_COUNT] = {};
 void drawKey(uint8_t i) {
   int16_t x = GRID_X + (i % 3) * (CELL_W + GAP);
   int16_t y = GRID_Y + (i / 3) * (CELL_H + GAP);
+  if (const uint16_t *icon = iconGet(i)) {  // PC가 그린 사용자 지정 아이콘 (모서리 포함)
+    tft.pushImage(x, y, ICON_W, ICON_H, const_cast<uint16_t *>(icon));
+    if (keyDown[i]) {  // 눌림: 청록 테두리 2px
+      tft.drawRoundRect(x, y, CELL_W, CELL_H, 4, COL_ACTIVE);
+      tft.drawRoundRect(x + 1, y + 1, CELL_W - 2, CELL_H - 2, 3, COL_ACTIVE);
+    }
+    return;
+  }
   uint16_t bg = keyDown[i] ? COL_ACTIVE : COL_CELL;
   tft.fillRoundRect(x, y, CELL_W, CELL_H, 4, bg);
   tft.setTextColor(COL_TEXT, bg);
@@ -147,3 +156,5 @@ void uiDrawLine(int16_t x, int16_t y, int16_t w, const uint16_t *pixels) {
 }
 
 void uiFill(uint16_t color) { tft.fillScreen(color); }
+
+static_assert(CELL_W == ICON_W && CELL_H == ICON_H, "icon size must match key cell");

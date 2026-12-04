@@ -6,6 +6,7 @@
 #include <MD5Builder.h>
 #include <Preferences.h>
 
+#include "icons.h"
 #include "transfer.h"
 #include "ui.h"
 
@@ -137,6 +138,11 @@ void receiveFile(const char *line) {
   // 기존 GIF를 지운 뒤에도 공간이 모자라면 거절
   size_t freeBytes = LittleFS.totalBytes() - LittleFS.usedBytes();
   if (LittleFS.exists(GIF_PATH)) freeBytes += LittleFS.open(GIF_PATH, "r").size();
+  if (req.size + 8192 > freeBytes) {  // 모자라면 안 쓰는 아이콘 캐시를 비우고 다시 계산
+    iconsTrimUnused();
+    freeBytes = LittleFS.totalBytes() - LittleFS.usedBytes();
+    if (LittleFS.exists(GIF_PATH)) freeBytes += LittleFS.open(GIF_PATH, "r").size();
+  }
   if (req.size + 8192 > freeBytes) {
     Serial.printf("@FILE ERR too large (free %u)\n", (unsigned)freeBytes);
     return;

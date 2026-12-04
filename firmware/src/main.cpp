@@ -4,6 +4,7 @@
 #include "config.h"
 #include "input.h"
 #include "keymap.h"
+#include "icons.h"
 #include "idle.h"
 #include "labels.h"
 #include "ota.h"
@@ -51,8 +52,10 @@ static void handleInput(const Action &a, uint8_t idx) {
 //   @PROFILE <이름>        TFT 상단 프로필 이름
 //   @OTA <크기> <md5>      펌웨어 업데이트 (ota.cpp, 성공 시 재부팅)
 //   @FILE / @CFG / @IDLE   대기화면 (idle.cpp)
+//   @ICONSET / @ICON       키 칸 아이콘 (icons.cpp)
 static void handleHostLine(char *line) {
   if (idleHandleCommand(line)) return;
+  if (iconsHandleCommand(line)) return;
   if (strncmp(line, "@OTA ", 5) == 0) {
     otaHandleCommand(line);
   } else if (strncmp(line, "@LABEL ", 7) == 0) {
@@ -68,7 +71,7 @@ static void handleHostLine(char *line) {
 }
 
 static void pollHostSerial() {
-  static char buf[64];
+  static char buf[128];
   static size_t len = 0;
   while (Serial.available()) {
     char c = Serial.read();
@@ -92,6 +95,8 @@ void setup() {
   uiBegin();
   inputBegin();
   idleBegin();
+  iconsBegin();
+  uiRedraw();  // 저장된 아이콘 반영
 #ifdef MACROPAD_SIM
   // Wokwi는 블루투스를 시뮬레이션하지 않으므로 BLE를 시작하지 않는다
   Serial.println("SIM mode: BLE disabled");
