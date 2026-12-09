@@ -1,28 +1,30 @@
-"""설정 창: 키 그리드 + 동작 편집 패널 + 로그."""
+"""설정 창: 키 그리드 + 동작 편집 패널."""
 
 from __future__ import annotations
 
 import copy
+import os
 from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import QBuffer, QByteArray, QEvent, QIODevice, QRegularExpression, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QKeyEvent, QMovie, QPainter, QPixmap, QRegularExpressionValidator
 from PySide6.QtSvg import QSvgRenderer
-from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QColorDialog, QComboBox, QFileDialog,
+from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QColorDialog, QComboBox, QFileDialog, QMenu,
                                QFrame, QGridLayout, QHBoxLayout, QScrollArea, QSlider,
                                QInputDialog, QLabel, QLineEdit, QMessageBox, QPlainTextEdit,
                                QPushButton, QStackedWidget, QTabBar, QToolButton,
                                QProgressBar, QSizePolicy, QSpinBox, QVBoxLayout, QWidget)
 
-from . import actions, config, keyicon, media
+from . import actions, config, imagestore, keyicon, media
 from .device_view import DeviceView
 from .library import LibraryPanel
 from .theme import set_prop
 from .titlebar import EdgeResizer, TitleBar, WindowButton, apply_win11_frame, toggle_maximize
 
 ACTION_TYPES = [("keys", "단축키"), ("text", "텍스트 입력"), ("run", "프로그램/파일/URL 실행"),
-                ("media", "미디어 키"), ("none", "없음")]
+                ("media", "미디어 키"), ("macro", "매크로"), ("none", "없음")]
+MACRO_NAMES: dict[str, str] = {}  # 매크로 id -> 이름 (콜아웃 요약용, MainWindow가 갱신)
 MEDIA_NAMES = [("vol_up", "볼륨 업"), ("vol_down", "볼륨 다운"), ("mute", "음소거"),
                ("play_pause", "재생/일시정지"), ("next", "다음 곡"), ("prev", "이전 곡"),
                ("stop", "정지")]
@@ -128,6 +130,8 @@ def action_summary(inp: dict | None) -> str:
         return name or v
     if t == "media":
         return dict(MEDIA_NAMES).get(v, v)
+    if t == "macro":
+        return "매크로 · " + MACRO_NAMES.get(v, "(삭제됨)")
     return ""
 
 
@@ -141,7 +145,11 @@ def variant(btn: QPushButton, v: str, min_w: int | None = None) -> QPushButton:
 
 
 class KeyRecorder(QLineEdit):
-    """녹화 중에 누른 키 조합을 'ctrl+shift+p' 형식으로 입력한다."""
+    """녹화 중에 누른 키 조합을 'ctrl+shift+p' 형식으로 입력한다.
+
+    Qt의 문자 키 값 대신 Windows 가상 키 코드(VK)로 읽는다. 그래서 한/영 상태(한글 입력 중),
+    Shift로 바뀌는 기호(ctrl+shift+1 -> '!'), 넘버패드 키와 관계없이 같은 이름으로 녹화된다.
+    """
 
     recording_changed = Signal(bool)
 
@@ -149,6 +157,7 @@ class KeyRecorder(QLineEdit):
         super().__init__()
         self.recording = False
         self.setProperty("mono", True)
+        self.setAttribute(Qt.WA_InputMethodEnabled, False)  # 단축키 이름은 영문: 한글 입력기 끔
         self.setPlaceholderText(HINT)
         self.setToolTip("Ctrl+Shift+Esc, Win+L 같은 Windows 시스템 단축키는 녹화되지 않습니다. "
                         "이 칸에 직접 입력하세요 (예: ctrl+shift+esc).")
@@ -163,7 +172,7 @@ class KeyRecorder(QLineEdit):
 
     def _set_recording(self, on: bool) -> None:
         self.recording = on
-        self.setPlaceholderText("원하는 키 조합을 누르세요..." if on else HINT)
+        self.setPlaceholderText("원하는 키 조합을 누르세요... (취소: 녹화 버튼 다시 누르기)" if on else HINT)
         set_prop(self, "recording", on)
         self.recording_changed.emit(on)
 
@@ -172,33 +181,61 @@ class KeyRecorder(QLineEdit):
             self._set_recording(False)
         super().focusOutEvent(e)
 
+    @staticmethod
+    def _mods(e: QKeyEvent) -> list[str]:
+        m = e.modifiers()
+        out = []
+        if m & Qt.ControlModifier:
+            out.append("ctrl")
+        if m & Qt.ShiftModifier:
+            out.append("shift")
+        if m & Qt.AltModifier:
+            out.append("alt")
+        if m & Qt.MetaModifier:
+            out.append("win")
+        return out
+
+    def _key_name(self, e: QKeyEvent) -> str | None:
+        vk = e.nativeVirtualKey()
+        if vk:
+            return actions.VK_NAMES.get(vk)
+        return _QT_KEYS.get(e.key())  # VK를 모르는 환경(테스트 등)
+
     def keyPressEvent(self, e: QKeyEvent) -> None:
         if not self.recording:
             return super().keyPressEvent(e)
-        if e.key() in _MOD_KEYS:
+        vk = e.nativeVirtualKey()
+        if e.key() in _MOD_KEYS or vk in actions.MOD_VKS:
+            # 누르고 있는 수식키를 바로 보여 준다 (방금 누른 수식키는 아직 modifiers에 없을 수 있음)
+            mods = self._mods(e)
+            just = actions.MOD_VKS.get(vk)
+            if just and just not in mods:
+                mods = [m for m in ("ctrl", "shift", "alt", "win") if m in mods or m == just]
+            self.setPlaceholderText("+".join(mods) + " + ..." if mods else "원하는 키 조합을 누르세요...")
             return
-        name = _QT_KEYS.get(e.key())
+        name = self._key_name(e)
         if not name:
+            self.setPlaceholderText("이 키는 녹화할 수 없습니다. 다른 키를 누르거나 직접 입력하세요.")
             return
-        mods = []
-        m = e.modifiers()
-        if m & Qt.ControlModifier:
-            mods.append("ctrl")
-        if m & Qt.ShiftModifier:
-            mods.append("shift")
-        if m & Qt.AltModifier:
-            mods.append("alt")
-        if m & Qt.MetaModifier:
-            mods.append("win")
-        self.setText("+".join(mods + [name]))
+        self.setText("+".join(self._mods(e) + [name]))
         self._set_recording(False)
+
+    def keyReleaseEvent(self, e: QKeyEvent) -> None:
+        if self.recording and (e.key() in _MOD_KEYS or e.nativeVirtualKey() in actions.MOD_VKS):
+            mods = [m for m in self._mods(e)]
+            self.setPlaceholderText("+".join(mods) + " + ..." if mods else "원하는 키 조합을 누르세요...")
+            return
+        super().keyReleaseEvent(e)
 
 
 class ActionFields(QWidget):
-    """동작 하나(종류 + 내용)를 편집하는 위젯. 짧게 누름/길게 누름에서 같이 쓴다."""
+    """동작 하나(종류 + 내용)를 편집하는 위젯. 바뀔 때마다 changed (불러오는 중에는 보내지 않음)."""
+
+    changed = Signal()
 
     def __init__(self) -> None:
         super().__init__()
+        self._loading = False
         self.type = QComboBox()
         for key, name in ACTION_TYPES:
             self.type.addItem(name, key)
@@ -241,6 +278,16 @@ class ActionFields(QWidget):
         for key, name in MEDIA_NAMES:
             self.media.addItem(name, key)
 
+        self.macro = QComboBox()
+        macro_page = QWidget()
+        mpl = QVBoxLayout(macro_page)
+        mpl.setContentsMargins(0, 0, 0, 0)
+        mpl.setSpacing(6)
+        mpl.addWidget(self.macro)
+        self.macro_hint = label("매크로는 상단 [매크로] 탭에서 만들고 편집합니다.", "muted", True)
+        mpl.addWidget(self.macro_hint)
+        mpl.addStretch(1)
+
         self.stack = QStackedWidget()
         def top(w: QWidget) -> QWidget:
             box = QWidget()
@@ -250,10 +297,13 @@ class ActionFields(QWidget):
             return box
 
         self.pages = {"keys": keys_page, "text": top(self.text), "run": top(run_page), "media": top(self.media),
-                      "none": top(label("이 입력에는 동작이 없습니다.", "muted"))}
+                      "macro": macro_page, "none": top(label("이 입력에는 동작이 없습니다.", "muted"))}
         for w in self.pages.values():
             self.stack.addWidget(w)
         self.type.currentIndexChanged.connect(self._page_changed)
+        for sig in (self.type.currentIndexChanged, self.keys.textChanged, self.text.textChanged,
+                    self.run.textChanged, self.media.currentIndexChanged, self.macro.currentIndexChanged):
+            sig.connect(self._emit)
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -275,7 +325,18 @@ class ActionFields(QWidget):
         self.stack.updateGeometry()
         self.updateGeometry()
 
+    def _emit(self, *_) -> None:
+        if not self._loading:
+            self.changed.emit()
+
     def set_action(self, act: dict | None) -> None:
+        self._loading = True
+        try:
+            self._set_action(act)
+        finally:
+            self._loading = False
+
+    def _set_action(self, act: dict | None) -> None:
         act = act or {"type": "none", "value": ""}
         t, v = act.get("type", "none"), act.get("value", "")
         self.type.setCurrentIndex(max(0, self.type.findData(t)))
@@ -283,12 +344,29 @@ class ActionFields(QWidget):
         self.text.setPlainText(v if t == "text" else "")
         self.run.setText(v if t == "run" else "")
         self.media.setCurrentIndex(max(0, self.media.findData(v if t == "media" else "vol_up")))
+        self.macro.setCurrentIndex(max(0, self.macro.findData(v)) if t == "macro" else 0)
         self._page_changed()
+
+    def set_macros(self, macros: list[dict]) -> None:
+        """매크로 목록이 바뀌면 선택지를 다시 채운다 (선택 유지)."""
+        cur = self.macro.currentData()
+        self._loading = True
+        self.macro.blockSignals(True)
+        self.macro.clear()
+        for m in macros:
+            self.macro.addItem(f"{m['name']}  ({len(m['steps'])}단계)", m["id"])
+        self.macro.setCurrentIndex(max(0, self.macro.findData(cur)))
+        self.macro.blockSignals(False)
+        self._loading = False
+        self.macro.setEnabled(bool(macros))
+        self.macro_hint.setText("매크로는 상단 [매크로] 탭에서 만들고 편집합니다." if macros
+                                else "아직 매크로가 없습니다. 상단 [매크로] 탭에서 먼저 만드세요.")
 
     def action(self) -> dict:
         t = self.type.currentData()
         v = {"keys": self.keys.text().strip(), "text": self.text.toPlainText(),
-             "run": self.run.text().strip(), "media": self.media.currentData(), "none": ""}[t]
+             "run": self.run.text().strip(), "media": self.media.currentData(),
+             "macro": self.macro.currentData() or "", "none": ""}[t]
         return {"type": t, "value": v}
 
     @staticmethod
@@ -296,12 +374,16 @@ class ActionFields(QWidget):
         if act["type"] == "keys":
             if not act["value"]:
                 return "단축키를 입력하세요."
+            if act["value"].rstrip().endswith("+"):
+                return "단축키를 끝까지 입력하세요 (예: ctrl+shift+s)."
             try:
                 actions.parse_keys(act["value"])
             except ValueError as e:
                 return str(e)
         if act["type"] in ("text", "run") and not act["value"]:
             return "내용을 입력하세요."
+        if act["type"] == "macro" and not act["value"]:
+            return "매크로를 선택하세요. 매크로는 상단 [매크로] 탭에서 만듭니다."
         return None
 
     def _browse(self) -> None:
@@ -425,7 +507,7 @@ class DisplayFields(QWidget):
         side.addWidget(label(f"실제 {keyicon.CELL_W}×{keyicon.CELL_H}px · 2배 미리보기", "muted"))
         side.addWidget(label("변경하면 바로 저장됩니다.", "muted"))
         side.addWidget(self.warn)
-        self.fw_note = label("보드 펌웨어를 0.7.0 이상으로 업데이트해야 TFT에 표시됩니다.", "muted", True)
+        self.fw_note = label("보드 펌웨어를 0.9.0 이상으로 업데이트해야 TFT에 표시됩니다.", "muted", True)
         set_prop(self.fw_note, "state", "err")
         self.fw_note.setVisible(False)
         side.addWidget(self.fw_note)
@@ -453,7 +535,7 @@ class DisplayFields(QWidget):
         path, _ = QFileDialog.getOpenFileName(self, "키 아이콘 이미지 선택", "",
                                               "이미지 (*.png *.jpg *.jpeg *.bmp *.gif *.webp *.ico)")
         if path:
-            self.image.setText(path)
+            self.image.setText(imagestore.import_image(path))  # 앱 폴더로 복사한 경로를 쓴다
 
     def set_label(self, text: str) -> None:
         self._label = text
@@ -508,8 +590,9 @@ class DisplayFields(QWidget):
 class ActionEditor(QFrame):
     """선택한 입력 하나의 이름, 동작, TFT 표시를 편집한다."""
 
-    apply_requested = Signal(int, dict)  # 입력 번호, {"label", "action", "display"}
-    test_requested = Signal(dict)        # action
+    apply_requested = Signal(int, dict)  # (예전 [동작 적용]용, 지금은 쓰지 않음)
+    action_changed = Signal(int, dict)   # 동작도 바로 저장 (입력이 올바를 때만)
+    reset_requested = Signal(int)        # 이 키를 기본값으로
     preview_changed = Signal(int, object)  # 입력 번호, 표시 설정 (적용 전 미리보기)
     display_changed = Signal(int, dict)    # TFT 표시는 [적용] 없이 바로 저장
     label_changed = Signal(int, str)       # 화면 이름도 바로 저장
@@ -560,12 +643,11 @@ class ActionEditor(QFrame):
         self.seg_group.idClicked.connect(self._seg_changed)
         self.seg_group.button(0).setChecked(True)
 
-        self.test_btn = variant(QPushButton("테스트 실행"), "secondary", 92)
-        self.test_btn.clicked.connect(self._test)
-        apply_btn = variant(QPushButton("동작 적용"), "primary", 104)
-        apply_btn.setDefault(True)
-        apply_btn.clicked.connect(self._apply)
-        self.apply_btn = apply_btn
+        self.reset_btn = variant(QPushButton("초기화"), "ghost")
+        self.reset_btn.setToolTip("이 입력을 처음 설정(기본값)으로 되돌립니다")
+        self.reset_btn.clicked.connect(lambda: self.reset_requested.emit(self.idx))
+        self.save_state = label("변경하면 자동 저장됩니다", "muted")
+        self.main.changed.connect(self._action_edited)
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(24, 22, 24, 20)
@@ -584,12 +666,12 @@ class ActionEditor(QFrame):
         lay.addWidget(self.btn_div)
         btns = QHBoxLayout()
         btns.setSpacing(8)
-        btns.addStretch()
-        btns.addWidget(self.test_btn)
-        btns.addWidget(apply_btn)
+        btns.addWidget(self.save_state, 1)
+        btns.addWidget(self.reset_btn)
         lay.addLayout(btns)
 
     def load(self, idx: int, inp: dict | None, inherited: bool = False) -> None:
+        self._show_state("변경하면 자동 저장됩니다", "")
         self.idx = idx
         self.badge.setText(config.INPUT_NAMES[idx])
         inp = inp or {}
@@ -613,8 +695,6 @@ class ActionEditor(QFrame):
 
     def _seg_changed(self, i: int) -> None:
         self.pages.setCurrentIndex(i)
-        for w in (self.test_btn, self.apply_btn, self.btn_div):  # TFT 표시는 자동 저장이라 버튼 불필요
-            w.setVisible(i == 0)
 
     def _preview_input(self) -> dict:
         return {"label": self.label.text().strip(), "display": self.disp.display()}
@@ -625,23 +705,67 @@ class ActionEditor(QFrame):
             cur["display"] = self.disp.display()
         return cur
 
-    def _apply(self) -> None:
-        inp = self.current()
-        err = ActionFields.validate(inp["action"])
-        if err:
-            self.seg_group.button(0).setChecked(True)
-            self.pages.setCurrentIndex(0)
-            QMessageBox.warning(self, "Macropad", err)
-            return
-        self.apply_requested.emit(self.idx, inp)
+    def _show_state(self, text: str, state: str) -> None:
+        self.save_state.setText(text)
+        set_prop(self.save_state, "state", state)
 
-    def _test(self) -> None:
+    def _action_edited(self) -> None:
+        """동작을 바꾸면 바로 저장. 아직 다 입력하지 않았으면 저장하지 않고 이유를 보여 준다."""
         act = self.main.action()
         err = ActionFields.validate(act)
         if err:
-            QMessageBox.warning(self, "Macropad", err)
+            self._show_state(f"저장 안 됨: {err}", "err")
             return
-        self.test_requested.emit(act)
+        self.action_changed.emit(self.idx, act)
+        self._show_state("✓ 자동 저장됨", "ok")
+
+    def mark_saved(self) -> None:
+        self._show_state("✓ 자동 저장됨", "ok")
+
+
+
+class Toast(QFrame):
+    """창 아래 가운데에 잠깐 뜨는 알림 + 버튼 (예: 삭제 되돌리기). 5초 뒤 사라진다."""
+
+    def __init__(self, parent: QWidget) -> None:
+        super().__init__(parent)
+        self.setObjectName("toast")
+        self.text = label("", "secondary")
+        self.btn = variant(QPushButton(""), "ghost")
+        self.btn.clicked.connect(self._clicked)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(16, 8, 8, 8)
+        lay.setSpacing(12)
+        lay.addWidget(self.text)
+        lay.addWidget(self.btn)
+        self._cb = None
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.timeout.connect(self.hide)
+        self.hide()
+
+    def show_message(self, text: str, button: str = "", callback=None, ms: int = 5000) -> None:
+        self.text.setText(text)
+        self.btn.setText(button)
+        self.btn.setVisible(bool(button))
+        self._cb = callback
+        self.adjustSize()
+        self.reposition()
+        self.show()
+        self.raise_()
+        self._timer.start(ms)
+
+    def reposition(self) -> None:
+        par = self.parentWidget()
+        if par:
+            self.adjustSize()
+            self.move((par.width() - self.width()) // 2, par.height() - self.height() - 24)
+
+    def _clicked(self) -> None:
+        cb, self._cb = self._cb, None
+        self.hide()
+        if cb:
+            cb()
 
 
 class ProfileTabs(QWidget):
@@ -651,6 +775,7 @@ class ProfileTabs(QWidget):
     add_requested = Signal()
     rename_requested = Signal(int)
     close_requested = Signal(int)
+    reset_requested = Signal(int)  # 프로필을 기본 키 설정으로
     moved = Signal(int, int)       # from, to
 
     def __init__(self) -> None:
@@ -663,23 +788,35 @@ class ProfileTabs(QWidget):
         self.bar.setExpanding(False)
         self.bar.setDocumentMode(True)
         self.bar.setUsesScrollButtons(True)
-        self.bar.setElideMode(Qt.ElideRight)
-        self.bar.currentChanged.connect(lambda i: i >= 0 and self.activated.emit(i))
+        self.bar.setElideMode(Qt.ElideNone)  # 줄여서 "Pr…"로 만들지 않고 스크롤 화살표로 넘긴다
+        self.bar.currentChanged.connect(self._current_changed)
         self.bar.tabBarDoubleClicked.connect(lambda i: i >= 0 and self.rename_requested.emit(i))
         self.bar.tabMoved.connect(self.moved)
+        self.bar.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.bar.customContextMenuRequested.connect(self._context_menu)
         add = QToolButton(text="+")
         add.setObjectName("profileAddBtn")
         add.setToolTip("프로필 추가")
         add.setCursor(Qt.PointingHandCursor)
         add.clicked.connect(self.add_requested)
         self.add_btn = add
+        # 프로필이 많을 때 전체 목록에서 바로 고르는 버튼
+        self.list_btn = QToolButton(text="▾")
+        self.list_btn.setObjectName("profileListBtn")
+        self.list_btn.setToolTip("전체 프로필 목록")
+        self.list_btn.setCursor(Qt.PointingHandCursor)
+        self.list_btn.clicked.connect(self._show_list)
+        self.list_btn.hide()
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(6)
         lay.addWidget(label("프로필", "section-prefix"))
         lay.addWidget(self.bar, 0)
         lay.addWidget(add)
+        lay.addWidget(self.list_btn)
         lay.addStretch(1)
+
+    LIST_BTN_FROM = 6  # 프로필이 이 개수 이상이면 [▾] 목록 버튼을 보인다
 
     def set_profiles(self, names: list[str], current: int) -> None:
         self.bar.blockSignals(True)
@@ -687,16 +824,54 @@ class ProfileTabs(QWidget):
             self.bar.removeTab(0)
         for n in names:
             i = self.bar.addTab(n)
-            self.bar.setTabToolTip(i, "더블클릭: 이름 변경 · 드래그: 순서 변경")
-            if len(names) > 1:  # 프로필이 하나면 삭제 버튼을 숨김
+            self.bar.setTabToolTip(i, f"{n} · 더블클릭: 이름 변경 · 오른쪽 클릭: 메뉴 · 드래그: 순서 변경")
+        self.bar.setCurrentIndex(current)
+        self.bar.blockSignals(False)
+        self.list_btn.setVisible(len(names) >= self.LIST_BTN_FROM)
+        self._update_close_btn()
+
+    def _current_changed(self, i: int) -> None:
+        self._update_close_btn()
+        if i >= 0:
+            self.activated.emit(i)
+
+    def _update_close_btn(self) -> None:
+        """삭제(x) 버튼은 선택된 탭에만 둔다 (탭 폭을 아껴 이름이 덜 잘리게). 프로필이 하나면 없음."""
+        cur = self.bar.currentIndex()
+        for i in range(self.bar.count()):
+            old = self.bar.tabButton(i, QTabBar.RightSide)
+            want = i == cur and self.bar.count() > 1
+            if want and old is None:
                 x = QToolButton(text="×")
                 x.setObjectName("profileCloseBtn")
                 x.setToolTip("프로필 삭제")
                 x.setCursor(Qt.PointingHandCursor)
                 x.clicked.connect(lambda _=False, b=x: self._close_clicked(b))
                 self.bar.setTabButton(i, QTabBar.RightSide, x)
-        self.bar.setCurrentIndex(current)
-        self.bar.blockSignals(False)
+            elif not want and old is not None:
+                self.bar.setTabButton(i, QTabBar.RightSide, None)
+                old.deleteLater()
+
+    def _show_list(self) -> None:
+        menu = QMenu(self)
+        cur = self.bar.currentIndex()
+        for i in range(self.bar.count()):
+            a = menu.addAction(f"{i + 1}. {self.bar.tabText(i)}", lambda i=i: self.bar.setCurrentIndex(i))
+            a.setCheckable(True)
+            a.setChecked(i == cur)
+        menu.exec(self.list_btn.mapToGlobal(self.list_btn.rect().bottomLeft()))
+
+    def _context_menu(self, pos) -> None:
+        i = self.bar.tabAt(pos)
+        if i < 0:
+            return
+        menu = QMenu(self)
+        menu.addAction("이름 변경", lambda: self.rename_requested.emit(i))
+        menu.addAction("키 설정 초기화", lambda: self.reset_requested.emit(i))
+        menu.addSeparator()
+        d = menu.addAction("삭제", lambda: self.close_requested.emit(i))
+        d.setEnabled(self.bar.count() > 1)
+        menu.exec(self.bar.mapToGlobal(pos))
 
     def _close_clicked(self, btn: QToolButton) -> None:
         # 드래그로 순서가 바뀌어도 버튼이 붙은 탭의 현재 위치를 찾는다
@@ -709,32 +884,51 @@ class ProfileTabs(QWidget):
         self.bar.blockSignals(True)
         self.bar.setCurrentIndex(i)
         self.bar.blockSignals(False)
+        self._update_close_btn()
 
 
 FIRMWARE_DEFAULT = Path(__file__).resolve().parent.parent / "firmware" / ".pio" / "build" / "esp32dev" / "firmware.bin"
 
+OSS_LICENSES = """\
+PC 앱
+- Qt for Python (PySide6) — LGPL v3 (https://www.qt.io/qt-for-python)
+- Qt 6 — LGPL v3 (https://www.qt.io/licensing)
+- Pillow — MIT-CMU (HPND) (https://python-pillow.org)
+- pySerial — BSD 3-Clause (https://github.com/pyserial/pyserial)
+- Python — PSF License (https://www.python.org)
+
+보드 펌웨어
+- Arduino-Pico (earlephilhower) — LGPL v2.1 (https://github.com/earlephilhower/arduino-pico)
+- Raspberry Pi Pico SDK — BSD 3-Clause
+- TinyUSB — MIT
+- Arduino-ESP32 — LGPL v2.1 (ESP32 시제품)
+- TFT_eSPI (Bodmer) — FreeBSD / MIT (https://github.com/Bodmer/TFT_eSPI)
+- AnimatedGIF (bitbank2) — Apache 2.0 (https://github.com/bitbank2/AnimatedGIF)
+- ESP32 BLE Keyboard (T-vK) — MIT, NimBLE-Arduino — Apache 2.0 (ESP32 시제품)
+- ESP32Encoder — MIT (ESP32 시제품)
+
+LGPL 라이브러리는 동적 링크로 사용하며, 소스는 위 주소에서 받을 수 있습니다.
+"""
+
 
 class SettingsPage(QWidget):
-    """설정 탭: 펌웨어 업데이트."""
+    """설정 탭: 장치(엔코더, TFT 밝기), 펌웨어 업데이트, Windows, 정보."""
 
-    ota_requested = Signal(str)  # 펌웨어 파일 경로
+    ota_requested = Signal(str)        # 펌웨어 파일 경로 (고급: 직접 선택)
+    update_requested = Signal()        # 앱에 들어 있는 최신 펌웨어로 업데이트
     accel_changed = Signal(bool)
+    brightness_changed = Signal(int)   # 0~100
+    blank_changed = Signal(bool)       # PC 잠금/화면 꺼짐 시 TFT 끄기
+    autostart_changed = Signal(bool)
+    admin_requested = Signal()
 
     def __init__(self) -> None:
         super().__init__()
         self.setObjectName("tabPage")
-        self.fw_path = QLineEdit(str(FIRMWARE_DEFAULT))
-        browse = variant(QPushButton("찾기"), "secondary", 72)
-        browse.clicked.connect(self._browse)
-        self.fw_info = label("", "muted")
-        self.update_btn = variant(QPushButton("펌웨어 업데이트"), "primary", 148)
-        self.update_btn.clicked.connect(self._start)
-        self.progress = QProgressBar()
-        self.progress.setTextVisible(False)
-        self.progress.setVisible(False)
-        self.result = label("", "secondary")
-        self.result.setVisible(False)
+        self.platform = "esp32"
+        self.board_ver = ""
 
+        # ---- 장치 및 동작 ----
         self.board_version = QLabel("보드 펌웨어: -")
         self.board_version.setProperty("badge", "neutral")
         self.accel = QCheckBox("엔코더 가속 사용")
@@ -747,25 +941,104 @@ class SettingsPage(QWidget):
         accel_box.addWidget(self.accel)
         accel_box.addWidget(hint)
         dl.addLayout(accel_box)
+        dl.addWidget(divider())
+        self.brightness = QSlider(Qt.Horizontal)
+        self.brightness.setRange(10, 100)
+        self.brightness.setSingleStep(5)
+        self.brightness.setPageStep(10)
+        self.brightness.setValue(100)
+        self.bright_lb = label("100%", "secondary")
+        self.bright_lb.setFixedWidth(44)
+        self._bright_timer = QTimer(self)  # 슬라이더를 끄는 동안 명령이 몰리지 않게
+        self._bright_timer.setSingleShot(True)
+        self._bright_timer.setInterval(150)
+        self._bright_timer.timeout.connect(lambda: self.brightness_changed.emit(self.brightness.value()))
+        self.brightness.valueChanged.connect(lambda v: (self.bright_lb.setText(f"{v}%"), self._bright_timer.start()))
+        bright_row = QHBoxLayout()
+        bright_row.addWidget(self.brightness, 1)
+        bright_row.addWidget(self.bright_lb)
+        dl.addLayout(field("TFT 화면 밝기", bright_row))
+        self.blank = QCheckBox("PC가 잠기거나 모니터가 꺼지면 TFT 화면 끄기")
+        self.blank.toggled.connect(self.blank_changed)
+        dl.addWidget(self.blank)
+        self.bl_note = label("", "muted", True)
+        self.bl_note.setVisible(False)
+        dl.addWidget(self.bl_note)
 
-        fw, fl = card("펌웨어 업데이트 (USB)")
-        fl.addWidget(label("PlatformIO로 빌드한 firmware.bin을 USB로 전송해 업데이트합니다. "
-                           "BOOT 버튼 조작은 필요 없으며, 실패하면 기존 펌웨어가 그대로 유지됩니다.",
-                           "secondary", True))
+        # ---- 펌웨어 업데이트 ----
+        fw, fl = card("펌웨어 업데이트")
+        self.fw_status = label("보드를 연결하면 펌웨어 버전을 확인합니다.", "secondary", True)
+        fl.addWidget(self.fw_status)
+        self.update_btn = variant(QPushButton("최신 펌웨어로 업데이트"), "primary", 180)
+        self.update_btn.setEnabled(False)
+        self.update_btn.clicked.connect(self._start_bundled)
+        self.adv_btn = variant(QPushButton("고급: 파일 직접 선택"), "ghost")
+        self.adv_btn.setCheckable(True)
+        btns = QHBoxLayout()
+        btns.addWidget(self.update_btn)
+        btns.addStretch()
+        btns.addWidget(self.adv_btn)
+        fl.addLayout(btns)
+        self.progress = QProgressBar()
+        self.progress.setTextVisible(False)
+        self.progress.setVisible(False)
+        self.result = label("", "secondary", True)
+        self.result.setVisible(False)
+        fl.addWidget(self.progress)
+        fl.addWidget(self.result)
+        self.recovery = label("", "muted", True)
+        self.recovery.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.recovery.setVisible(False)
+        self.recovery_btn = variant(QPushButton("복구용 파일 폴더 열기"), "secondary")
+        self.recovery_btn.clicked.connect(self._open_recovery)
+        self.recovery_btn.setVisible(False)
+        fl.addWidget(self.recovery)
+        fl.addWidget(self.recovery_btn, 0, Qt.AlignLeft)
+        # 고급 (접힘): 직접 고른 .bin
+        self.adv = QWidget()
+        al = QVBoxLayout(self.adv)
+        al.setContentsMargins(0, 4, 0, 0)
+        al.setSpacing(8)
+        self.fw_path = QLineEdit(str(FIRMWARE_DEFAULT))
+        browse = variant(QPushButton("찾기"), "secondary", 72)
+        browse.clicked.connect(self._browse)
         row = QHBoxLayout()
         row.setSpacing(8)
         row.addWidget(self.fw_path, 1)
         row.addWidget(browse)
         f = field("펌웨어 파일 (.bin)", row)
+        self.fw_info = label("", "muted")
         f.addWidget(self.fw_info)
-        fl.addLayout(f)
-        fl.addWidget(divider())
-        btns = QHBoxLayout()
-        btns.addWidget(self.update_btn)
-        btns.addStretch()
-        fl.addLayout(btns)
-        fl.addWidget(self.progress)
-        fl.addWidget(self.result)
+        al.addLayout(f)
+        self.manual_btn = variant(QPushButton("이 파일로 업데이트"), "secondary")
+        self.manual_btn.clicked.connect(self._start_manual)
+        al.addWidget(self.manual_btn, 0, Qt.AlignLeft)
+        self.adv.setVisible(False)
+        self.adv_btn.toggled.connect(self.adv.setVisible)
+        fl.addWidget(self.adv)
+
+        # ---- Windows ----
+        win, wl = card("Windows")
+        self.autostart = QCheckBox("Windows를 시작할 때 Macropad 자동 실행")
+        self.autostart.toggled.connect(self.autostart_changed)
+        wl.addWidget(self.autostart)
+        wl.addWidget(divider())
+        self.admin_state = label("", "secondary", True)
+        wl.addWidget(self.admin_state)
+        wl.addWidget(label("작업 관리자나 관리자 권한으로 실행된 게임·프로그램에는 Windows 보안 정책 때문에 "
+                           "일반 권한 앱의 키 입력이 전달되지 않습니다. 그런 프로그램에서 쓰려면 Macropad도 "
+                           "관리자 권한으로 실행하세요.", "muted", True))
+        self.admin_btn = variant(QPushButton("관리자 권한으로 다시 실행"), "secondary")
+        self.admin_btn.clicked.connect(self.admin_requested)
+        wl.addWidget(self.admin_btn, 0, Qt.AlignLeft)
+
+        # ---- 정보 ----
+        about, ab = card("정보")
+        self.about_text = label("", "secondary", True)
+        ab.addWidget(self.about_text)
+        lic = variant(QPushButton("오픈소스 라이선스"), "ghost")
+        lic.clicked.connect(self._show_licenses)
+        ab.addWidget(lic, 0, Qt.AlignLeft)
 
         column = QWidget()
         column.setObjectName("settingsColumn")
@@ -773,64 +1046,149 @@ class SettingsPage(QWidget):
         cl = QVBoxLayout(column)
         cl.setContentsMargins(0, 0, 0, 0)
         cl.setSpacing(16)
-        cl.addWidget(dev)
-        cl.addWidget(fw)
+        for w in (dev, fw, win, about):
+            cl.addWidget(w)
         cl.addStretch()
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(32, 24, 32, 24)
-        lay.addStretch(0)
-        lay.addWidget(column, 1)
-        lay.addStretch(0)
+        scroll = QScrollArea()
+        scroll.setObjectName("plainScroll")
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        holder = QWidget()
+        hl = QHBoxLayout(holder)
+        hl.setContentsMargins(32, 24, 32, 24)
+        hl.addStretch(0)
+        hl.addWidget(column, 1)
+        hl.addStretch(0)
+        scroll.setWidget(holder)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(scroll)
         self.fw_path.textChanged.connect(self._show_info)
         self._show_info()
+        self.set_about()
+
+    # ---- App이 호출 ----
+    def set_about(self, board: str = "") -> None:
+        from . import __version__
+        self.about_text.setText(f"Macropad 앱 {__version__}\n보드 펌웨어 {board or '-'}\n"
+                                f"설정 파일: {config.CONFIG_PATH}")
+
+    def set_admin(self, admin: bool) -> None:
+        self.admin_state.setText("현재 관리자 권한으로 실행 중입니다." if admin else "현재 일반 권한으로 실행 중입니다.")
+        self.admin_btn.setVisible(not admin)
 
     def set_board_version(self, v: str) -> None:
         self.board_version.setText(f"보드 펌웨어: {v or '-'}")
+        self.set_about(v)
+
+    def set_firmware_state(self, platform: str | None, board_ver: str | None, latest: str | None,
+                           newer: bool) -> None:
+        """platform None = 연결 안 됨."""
+        self.platform = platform or "esp32"
+        self.board_ver = board_ver or ""
+        name = {"esp32": "ESP32 시제품", "rp2040": "Macropad"}.get(self.platform, self.platform)
+        if not platform:
+            self.fw_status.setText("보드를 연결하면 펌웨어 버전을 확인합니다.")
+            self.update_btn.setEnabled(False)
+        elif not latest:
+            self.fw_status.setText(f"{name} 보드 · 펌웨어 {board_ver or '?'}. 이 보드용 펌웨어가 앱에 들어 있지 않습니다.")
+            self.update_btn.setEnabled(False)
+        elif newer:
+            self.fw_status.setText(f"{name} 보드 · 펌웨어 {board_ver} → 새 버전 {latest}을(를) 설치할 수 있습니다.")
+            self.update_btn.setEnabled(True)
+            self.update_btn.setText(f"{latest}(으)로 업데이트")
+        else:
+            self.fw_status.setText(f"{name} 보드 · 펌웨어 {board_ver} (최신)")
+            self.update_btn.setEnabled(False)
+            self.update_btn.setText("최신 상태입니다")
+        rp = self.platform == "rp2040"
+        self.bl_note.setText("" if rp else "밝기 조절과 화면 끄기는 Macropad(RP2040) 보드에서 동작합니다. "
+                                         "ESP32 시제품은 백라이트가 항상 켜져 있습니다.")
+        self.bl_note.setVisible(bool(platform) and not rp)
+
+    # ---- 내부 ----
+    def _show_licenses(self) -> None:
+        box = QMessageBox(self)
+        box.setWindowTitle("오픈소스 라이선스")
+        box.setText("Macropad는 다음 오픈소스 소프트웨어를 사용합니다.")
+        box.setDetailedText(OSS_LICENSES)
+        box.setInformativeText(OSS_LICENSES)
+        box.exec()
+
+    def _open_recovery(self) -> None:
+        from . import fwbundle
+        os.startfile(str(fwbundle.recovery_dir()))
 
     def _show_info(self) -> None:
         p = Path(self.fw_path.text().strip().strip('"'))
         if p.is_file():
             t = datetime.fromtimestamp(p.stat().st_mtime).strftime("%Y-%m-%d %H:%M")
-            self.fw_info.setText(f"{p.stat().st_size:,} 바이트 · 빌드 {t}")
+            self.fw_info.setText(f"{p.stat().st_size:,} 바이트 · {t}")
         else:
-            self.fw_info.setText("파일이 없습니다. 먼저 pio run -e esp32dev 로 빌드하세요.")
+            self.fw_info.setText("파일이 없습니다.")
 
     def _browse(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, "펌웨어 파일 선택", str(FIRMWARE_DEFAULT.parent),
+        path, _ = QFileDialog.getOpenFileName(self, "펌웨어 파일 선택", str(Path(self.fw_path.text()).parent),
                                               "펌웨어 (*.bin)")
         if path:
             self.fw_path.setText(path)
 
-    def _start(self) -> None:
+    def _confirm(self, what: str) -> bool:
+        return QMessageBox.question(self, "펌웨어 업데이트",
+                                    f"{what}(으)로 업데이트할까요?\n진행 중(약 1분)에는 USB를 뽑지 마세요.\n"
+                                    "실패해도 기존 펌웨어가 그대로 남습니다.") == QMessageBox.Yes
+
+    def _start_bundled(self) -> None:
+        if self._confirm("최신 펌웨어"):
+            self.update_requested.emit()
+
+    def _start_manual(self) -> None:
         p = Path(self.fw_path.text().strip().strip('"'))
         if not p.is_file():
             QMessageBox.warning(self, "Macropad", "펌웨어 파일이 없습니다.")
             return
-        if QMessageBox.question(self, "펌웨어 업데이트",
-                                f"{p.name}로 업데이트할까요?\n진행 중에는 USB를 뽑지 마세요.") != QMessageBox.Yes:
-            return
-        self.ota_requested.emit(str(p))
+        if self._confirm(p.name):
+            self.ota_requested.emit(str(p))
 
     # ---- 진행 상태 (App이 호출) ----
     def ota_started(self, total: int) -> None:
         self.update_btn.setEnabled(False)
+        self.manual_btn.setEnabled(False)
+        self.recovery.setVisible(False)
+        self.recovery_btn.setVisible(False)
         self.progress.setVisible(True)
         self.progress.setRange(0, total)
         self.progress.setValue(0)
         set_prop(self.result, "state", "info")
-        self.result.setText("전송 중...")
+        self.result.setText("전송 중... USB를 뽑지 마세요.")
         self.result.setVisible(True)
 
     def ota_progress(self, sent: int, total: int) -> None:
         self.progress.setValue(sent)
-        self.result.setText(f"전송 중... {sent * 100 // max(total, 1)}% ({sent // 1024:,} / {total // 1024:,} KB)")
+        self.result.setText(f"전송 중... {sent * 100 // max(total, 1)}% ({sent // 1024:,} / {total // 1024:,} KB)"
+                            " · USB를 뽑지 마세요.")
 
     def ota_done(self, ok: bool, msg: str) -> None:
-        self.update_btn.setEnabled(True)
+        self.manual_btn.setEnabled(True)
         self.progress.setVisible(False)
         set_prop(self.result, "state", "ok" if ok else "err")
-        self.result.setText(msg)
+        self.result.setText(msg if ok else f"업데이트 실패: {msg}")
         self.result.setVisible(True)
+        if ok:
+            return
+        self.update_btn.setEnabled(True)
+        if self.platform == "rp2040":
+            self.recovery.setText(
+                "다시 시도해도 안 되면 복구 모드로 설치하세요:\n"
+                "1. USB 케이블을 뽑습니다.\n"
+                "2. 보드 위쪽 가장자리의 BOOTSEL 버튼을 누른 채 USB를 다시 꽂습니다.\n"
+                "3. PC에 'RPI-RP2' 드라이브가 나타나면 아래 [복구용 파일 폴더 열기]의 rp2040.uf2를 그 드라이브로 복사합니다.\n"
+                "4. 복사가 끝나면 보드가 자동으로 다시 시작합니다.")
+            self.recovery_btn.setVisible(True)
+        else:
+            self.recovery.setText("USB 케이블을 다시 꽂은 뒤 다시 시도하세요. 계속 실패하면 다른 USB 포트나 "
+                                  "데이터 전송이 되는 케이블을 써 보세요.")
+        self.recovery.setVisible(True)
 
 
 class IdlePage(QWidget):
@@ -838,6 +1196,7 @@ class IdlePage(QWidget):
 
     send_requested = Signal(bytes)     # 변환된 GIF
     preview_requested = Signal()       # 보드에서 지금 대기화면 보기
+    reset_requested = Signal()         # 설정 초기화 + 보드에 저장된 대기화면 지우기
     settings_changed = Signal()        # 대기 시간/깨우기 설정 변경 (cfg["idle"] 갱신됨)
 
     MODES = [("fit", "맞춤 (전체가 보이게, 남는 부분 검정)"), ("fill", "채우기 (화면을 꽉 채우고 넘치는 부분 자름)")]
@@ -899,6 +1258,9 @@ class IdlePage(QWidget):
         self.send_btn.clicked.connect(self._send)
         self.show_btn = variant(QPushButton("지금 대기화면 보기"), "secondary")
         self.show_btn.clicked.connect(self.preview_requested)
+        self.reset_btn = variant(QPushButton("초기화"), "ghost")
+        self.reset_btn.setToolTip("대기화면 설정을 처음 상태로 되돌리고 보드에 저장된 이미지도 지웁니다")
+        self.reset_btn.clicked.connect(self._reset)
         self.progress = QProgressBar()
         self.progress.setTextVisible(False)
         self.progress.setVisible(False)
@@ -929,6 +1291,7 @@ class IdlePage(QWidget):
         btns.addWidget(self.send_btn)
         btns.addWidget(self.show_btn)
         btns.addStretch()
+        btns.addWidget(self.reset_btn)
         ll.addLayout(btns)
         ll.addWidget(self.progress)
         ll.addWidget(self.result)
@@ -964,6 +1327,36 @@ class IdlePage(QWidget):
             self._convert()
 
     # ---- 내부 ----
+    def _reset(self) -> None:
+        if QMessageBox.question(self, "대기화면 초기화",
+                                "대기화면 설정을 처음 상태로 되돌리고, 보드에 저장된 대기화면 이미지도 지울까요?"
+                                ) != QMessageBox.Yes:
+            return
+        self.idle.clear()
+        self.idle.update(copy.deepcopy(config.DEFAULT_CONFIG["idle"]))
+        for w in (self.path, self.mode, self.enabled, self.minutes, self.wake):
+            w.blockSignals(True)
+        self.path.setText("")
+        self.mode.setCurrentIndex(max(0, self.mode.findData("fit")))
+        secs = int(self.idle.get("seconds", 300))
+        self.enabled.setChecked(secs > 0)
+        self.minutes.setValue(max(1, min(60, round(secs / 60))))
+        self.minutes.setEnabled(secs > 0)
+        self.wake.setChecked(bool(self.idle.get("wake_executes", False)))
+        for w in (self.path, self.mode, self.enabled, self.minutes, self.wake):
+            w.blockSignals(False)
+        self.gif = None
+        if self._movie:
+            self._movie.stop()
+        self.preview.setMovie(None)
+        self.preview.setText("이미지를 선택하세요")
+        self.info.setVisible(False)
+        set_prop(self.result, "state", "info")
+        self.result.setText("초기화했습니다.")
+        self.result.setVisible(True)
+        self.reset_requested.emit()
+        self.settings_changed.emit()
+
     def _browse(self) -> None:
         path, _ = QFileDialog.getOpenFileName(self, "대기화면 이미지 선택", "",
                                               "이미지 (*.gif *.png *.jpg *.jpeg *.bmp *.webp)")
@@ -983,7 +1376,12 @@ class IdlePage(QWidget):
             self.info.setVisible(True)
             self.preview.setText("이미지를 선택하세요")
             return
-        self.idle["media"] = p
+        stored = imagestore.import_image(p)  # 원본을 지우거나 옮겨도 다시 보낼 수 있게 앱 폴더로 복사
+        if stored != p:
+            self.path.blockSignals(True)
+            self.path.setText(stored)
+            self.path.blockSignals(False)
+        self.idle["media"] = stored
         self.idle["mode"] = self.mode.currentData()
         self.settings_changed.emit()
         self.info.setText(f"{info['frames']}프레임 · {info['bytes'] / 1024:.0f}KB · {info['colors']}색"
@@ -1033,8 +1431,8 @@ class IdlePage(QWidget):
 class MainWindow(QWidget):
     config_changed = Signal()
     profile_activated = Signal(int)
-    test_requested = Signal(dict)
     ota_requested = Signal(str)
+    hidden_to_tray = Signal()  # 창을 닫아 트레이로 갔을 때 (첫 1회 안내용)
 
     def __init__(self, cfg: dict) -> None:
         super().__init__()
@@ -1092,8 +1490,8 @@ class MainWindow(QWidget):
         tl.addSpacing(16)
         tl.addWidget(vdivider())
         tl.addSpacing(8)
-        for i, name in enumerate(["키 설정", "대기화면", "설정", "로그"]):
-            if i == 2:
+        for i, name in enumerate(["키 설정", "대기화면", "매크로", "설정"]):
+            if i == 3:
                 tl.addSpacing(4)
                 tl.addWidget(vdivider())
                 tl.addSpacing(4)
@@ -1122,6 +1520,7 @@ class MainWindow(QWidget):
         self.tabs_bar.add_requested.connect(self._add_profile)
         self.tabs_bar.rename_requested.connect(self._rename_profile)
         self.tabs_bar.close_requested.connect(self._delete_profile)
+        self.tabs_bar.reset_requested.connect(self._reset_profile)
         self.tabs_bar.moved.connect(self._move_profile)
         profile_bar = QFrame()
         profile_bar.setObjectName("profileBar")
@@ -1134,10 +1533,11 @@ class MainWindow(QWidget):
         self.editor = ActionEditor()
         self.grid.selected.connect(self._load_editor)
         self.editor.apply_requested.connect(self._apply)
-        self.editor.test_requested.connect(self.test_requested)
         self.editor.preview_changed.connect(self._preview_icon)
         self.editor.display_changed.connect(self._save_display)
         self.editor.label_changed.connect(self._save_label)
+        self.editor.action_changed.connect(self._save_action)
+        self.editor.reset_requested.connect(self._reset_input)
         self._save_timer = QTimer(self)  # 슬라이더를 끄는 동안 저장/전송이 몰리지 않게
         self._save_timer.setSingleShot(True)
         self._save_timer.setInterval(500)
@@ -1164,35 +1564,14 @@ class MainWindow(QWidget):
         kl.addWidget(stage, 1)
         kl.addWidget(self.editor)
 
-        # ---- 로그: 툴바 + 풀-블리드 콘솔 ----
-        self.log_view = QPlainTextEdit(readOnly=True)
-        self.log_view.setObjectName("logView")
-        self.log_view.setMaximumBlockCount(1000)
-        self.log_view.setPlaceholderText("아직 기록이 없습니다. 보드를 연결하거나 키를 누르면 여기에 표시됩니다.")
-        copy_btn = variant(QPushButton("복사"), "ghost")
-        copy_btn.clicked.connect(lambda: QApplication.clipboard().setText(self.log_view.toPlainText()))
-        clear_btn = variant(QPushButton("지우기"), "ghost")
-        clear_btn.clicked.connect(self.log_view.clear)
-        log_bar = QFrame()
-        log_bar.setObjectName("logToolbar")
-        bar = QHBoxLayout(log_bar)
-        bar.setContentsMargins(20, 0, 12, 0)
-        bar.addWidget(label("실시간 이벤트 및 보드 통신 로그 (최대 1,000줄)", "muted"))
-        bar.addStretch()
-        bar.addWidget(copy_btn)
-        bar.addWidget(clear_btn)
-        log_tab = QWidget()
-        log_tab.setObjectName("tabPage")
-        ll = QVBoxLayout(log_tab)
-        ll.setContentsMargins(0, 0, 0, 0)
-        ll.setSpacing(0)
-        ll.addWidget(log_bar)
-        ll.addWidget(self.log_view, 1)
-
         self.settings = SettingsPage()
         self.settings.ota_requested.connect(self.ota_requested)
         self.idle_page = IdlePage(self.cfg)
-        for w in (keys_tab, self.idle_page, self.settings, log_tab):
+        from .macros import MacroPage  # macros.py가 이 모듈의 위젯을 쓰므로 여기서 불러온다
+        self.macro_page = MacroPage(self.cfg)
+        self.macro_page.changed.connect(self._macros_changed)
+        self.macro_page.deleted.connect(self._macro_deleted)
+        for w in (keys_tab, self.idle_page, self.macro_page, self.settings):
             self.pages.addWidget(w)
         self.nav.button(0).setChecked(True)
         self.pages.currentChanged.connect(lambda i: profile_bar.setVisible(i == 0))
@@ -1210,7 +1589,9 @@ class MainWindow(QWidget):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
         lay.addWidget(self.frame)
+        self.toast = Toast(self.frame)
 
+        self._sync_macros()
         self.reload_profiles()
         self.grid.select(0)
 
@@ -1238,7 +1619,10 @@ class MainWindow(QWidget):
                                  for i in range(config.INPUT_COUNT)])
         self.grid.set_icons([self._icon_image(config.resolve_input(self.cfg, self.active, i))
                              for i in range(keyicon.KEY_CELLS)])
-        self.grid.set_screen(profile=config.profile(self.cfg, self.active)["name"])
+        self.grid.set_screen(
+            profile=config.profile(self.cfg, self.active)["name"],
+            prof_page=(self.active, len(self.cfg["profiles"])),
+        )
         self._load_editor(self.grid.current)
 
     def set_status(self, text: str, conn: str = "") -> None:
@@ -1276,17 +1660,67 @@ class MainWindow(QWidget):
             self.config_changed.emit()
 
     def _delete_profile(self, i: int) -> None:
+        """확인 창 없이 바로 지우고, 5초 동안 [되돌리기]를 보여 준다."""
         if len(self.cfg["profiles"]) <= 1:
             QMessageBox.information(self, "Macropad", "프로필은 최소 1개가 있어야 합니다.")
             return
-        name = self.cfg["profiles"][i]["name"]
-        if QMessageBox.question(self, "프로필 삭제", f"'{name}' 프로필을 삭제할까요?") != QMessageBox.Yes:
-            return
-        del self.cfg["profiles"][i]
+        prev_active = self.active
+        removed = self.cfg["profiles"].pop(i)
         if self.active > i or self.active >= len(self.cfg["profiles"]):
             self.cfg["active"] = max(0, self.active - 1)
         self.reload_profiles()
         self.profile_activated.emit(self.active)
+
+        def undo() -> None:
+            if len(self.cfg["profiles"]) >= config.MAX_PROFILES:
+                return
+            self.cfg["profiles"].insert(min(i, len(self.cfg["profiles"])), removed)
+            self.cfg["active"] = prev_active
+            self.reload_profiles()
+            self.profile_activated.emit(self.active)
+
+        self.toast.show_message(f"'{removed['name']}' 프로필을 삭제했습니다.", "되돌리기", undo)
+
+    def _reset_profile(self, i: int) -> None:
+        prof = self.cfg["profiles"][i]
+        if QMessageBox.question(self, "키 설정 초기화",
+                                f"'{prof['name']}' 프로필의 키 설정을 처음 상태로 되돌릴까요?\n"
+                                "(이름, 동작, TFT 표시 모두)") != QMessageBox.Yes:
+            return
+        before = copy.deepcopy(prof.get("inputs", {}))
+        prof["inputs"] = copy.deepcopy(config.DEFAULT_CONFIG["profiles"][0]["inputs"])
+        self._after_reset()
+
+        def undo() -> None:
+            prof["inputs"] = before
+            self._after_reset()
+
+        self.toast.show_message(f"'{prof['name']}' 프로필을 초기화했습니다.", "되돌리기", undo)
+
+    def _reset_input(self, idx: int) -> None:
+        prof = config.profile(self.cfg, self.active)
+        inputs = prof.setdefault("inputs", {})
+        before = copy.deepcopy(inputs.get(str(idx)))
+        default = config.DEFAULT_CONFIG["profiles"][0]["inputs"].get(str(idx))
+        if default:
+            inputs[str(idx)] = copy.deepcopy(default)
+        else:
+            inputs.pop(str(idx), None)
+        self._after_reset()
+
+        def undo() -> None:
+            if before is None:
+                inputs.pop(str(idx), None)
+            else:
+                inputs[str(idx)] = before
+            self._after_reset()
+
+        self.toast.show_message(f"{config.INPUT_NAMES[idx]}을(를) 초기화했습니다.", "되돌리기", undo)
+
+    def _after_reset(self) -> None:
+        self.refresh()
+        self._save_timer.stop()
+        self.config_changed.emit()
 
     def _move_profile(self, frm: int, to: int) -> None:
         profs = self.cfg["profiles"]
@@ -1304,6 +1738,7 @@ class MainWindow(QWidget):
         prof = config.profile(self.cfg, self.active)
         prof.setdefault("inputs", {})[str(idx)] = copy.deepcopy(inp)
         self.refresh()
+        self.grid.flash(idx)
         self._save_timer.stop()
         self.config_changed.emit()
 
@@ -1326,13 +1761,56 @@ class MainWindow(QWidget):
     def set_icon_support(self, ok: bool | None) -> None:
         self.editor.disp.fw_note.setVisible(ok is False)
 
+    # ---- 매크로 ----
+    def _sync_macros(self) -> None:
+        """매크로 목록을 실행부, 동작 편집기, 라이브러리, 요약에 반영."""
+        macros = self.cfg.setdefault("macros", [])
+        actions.set_macros(macros)
+        MACRO_NAMES.clear()
+        MACRO_NAMES.update({m["id"]: m["name"] for m in macros})
+        self.editor.main.set_macros(macros)
+        self.library.set_macros(macros)
+
+    def _macros_changed(self) -> None:
+        self._sync_macros()
+        self.grid.set_summaries([action_summary(config.resolve_input(self.cfg, self.active, i))
+                                 for i in range(config.INPUT_COUNT)])
+        self._save_timer.start()
+
+    def _macro_deleted(self, macro_id: str) -> None:
+        """삭제된 매크로를 쓰던 키는 '동작 없음'으로."""
+        for prof in self.cfg["profiles"]:
+            for inp in prof.get("inputs", {}).values():
+                act = inp.get("action") or {}
+                if act.get("type") == "macro" and act.get("value") == macro_id:
+                    inp["action"] = {"type": "none", "value": ""}
+        self.refresh()
+
     def _save_display(self, idx: int, d: dict) -> None:
         if not 0 <= idx < keyicon.KEY_CELLS:
             return
         inputs = config.profile(self.cfg, self.active).setdefault("inputs", {})
         inp = inputs.setdefault(str(idx), {"label": self.editor.label.text().strip(),
                                            "action": {"type": "none", "value": ""}})
-        inp["display"] = copy.deepcopy(d)
+        d = copy.deepcopy(d)
+        if d.get("image") and not imagestore.in_store(d["image"]):  # 직접 입력한 경로도 복사본으로
+            stored = imagestore.import_image(d["image"])
+            if stored != d["image"]:
+                d["image"] = stored
+                self.editor.disp.image.blockSignals(True)
+                self.editor.disp.image.setText(stored)
+                self.editor.disp.image.blockSignals(False)
+        inp["display"] = d
+        self._save_timer.start()
+
+    def _save_action(self, idx: int, act: dict) -> None:
+        inputs = config.profile(self.cfg, self.active).setdefault("inputs", {})
+        inp = inputs.setdefault(str(idx), {"label": self.editor.label.text().strip()})
+        if inp.get("action") == act:
+            return
+        inp["action"] = copy.deepcopy(act)
+        self.grid.set_summaries([action_summary(config.resolve_input(self.cfg, self.active, i))
+                                 for i in range(config.INPUT_COUNT)])
         self._save_timer.start()
 
     def _save_label(self, idx: int, text: str) -> None:
@@ -1361,6 +1839,7 @@ class MainWindow(QWidget):
         prof["inputs"][str(idx)] = new
         self.grid.select(idx)
         self.refresh()
+        self.grid.flash(idx)
         self._save_timer.stop()  # 지금 저장하므로 대기 중인 자동 저장은 불필요
         self.config_changed.emit()
 
@@ -1387,3 +1866,9 @@ class MainWindow(QWidget):
     def closeEvent(self, e) -> None:  # 창을 닫아도 트레이에 남는다
         e.ignore()
         self.hide()
+        self.hidden_to_tray.emit()
+
+    def resizeEvent(self, e) -> None:
+        super().resizeEvent(e)
+        if hasattr(self, "toast"):
+            self.toast.reposition()

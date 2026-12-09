@@ -10,12 +10,12 @@ import time
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
-from PySide6.QtCore import QByteArray, QLockFile, QObject, Qt, Signal
+from PySide6.QtCore import QByteArray, QLockFile, QObject, QTimer, Qt
 from PySide6.QtGui import QAction, QIcon, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
-from . import actions, config, keyicon
+from . import actions, config, fwbundle, imagestore, keyicon, system
 from .device import Device
 from .hotkeys import HotkeyThread
 from .theme import apply_theme
@@ -53,31 +53,21 @@ def make_app_icon(connected: bool = True) -> QIcon:
     return icon
 
 
-class QtLogHandler(logging.Handler, QObject):
-    """로그를 상태 창으로 보낸다 (스레드 안전하게 시그널 사용)."""
-
-    message = Signal(str)
-
-    def __init__(self) -> None:
-        logging.Handler.__init__(self)
-        QObject.__init__(self)
-        self.setFormatter(logging.Formatter("%(asctime)s %(message)s", "%H:%M:%S"))
-
-    def emit(self, record: logging.LogRecord) -> None:  # noqa: D401
-        self.message.emit(self.format(record))
-
-
 class App(QObject):
     def __init__(self, qapp: QApplication) -> None:
         super().__init__()
         self.qapp = qapp
         self.cfg = config.load()
+        if imagestore.migrate(self.cfg):  # 예전 설정의 원본 경로 -> 앱 폴더 복사본
+            config.save(self.cfg)
+        n = imagestore.cleanup(self.cfg)
+        if n:
+            log.info("쓰지 않는 이미지 복사본 %d개 정리", n)
         self._last_hello = 0.0
 
         self.window = MainWindow(self.cfg)
         self.window.config_changed.connect(self.on_config_changed)
         self.window.profile_activated.connect(self.set_profile)
-        self.window.test_requested.connect(actions.execute)
         app_icon = make_app_icon(connected=True)
         self.qapp.setWindowIcon(app_icon)
         self.window.setWindowIcon(app_icon)
@@ -88,23 +78,49 @@ class App(QObject):
         self.menu_status = QAction("연결 안 됨", enabled=False)
         menu.addAction(self.menu_status)
         menu.addSeparator()
+        self.profile_menu = menu.addMenu("프로필")
+        self.profile_menu.aboutToShow.connect(self._fill_profile_menu)
+        menu.addAction("실행 중인 매크로 모두 중지", lambda: log.info("매크로 %d개 중지", actions.stop_all_macros()))
+        menu.addSeparator()
         menu.addAction("창 열기", self.show_window)
         menu.addAction("종료", self.quit)
+        self._tray_menu = menu
         self.tray.setContextMenu(menu)
         self.tray.activated.connect(lambda r: r == QSystemTrayIcon.DoubleClick and self.show_window())
         self.tray.setToolTip("Macropad: 연결 안 됨")
         self.tray.show()
+        self.tray.messageClicked.connect(self.show_window)
+        self.window.hidden_to_tray.connect(self.on_hidden_to_tray)
 
         self.device = Device(self.cfg.get("port", "auto"))
         self.device.connected.connect(self.on_connected)
         self.device.disconnected.connect(self.on_disconnected)
         self.device.hello.connect(self.on_hello)
         self.device.input_event.connect(lambda i: self.on_input(i, "usb"))
+        self.device.input_released.connect(actions.release_input)  # '누르고 있는 동안' 매크로 멈춤
+        self.device.caps.connect(self.on_caps)
         self.device.log_line.connect(lambda s: log.debug("보드: %s", s))
         self._last_turn: dict[int, float] = {}  # 엔코더 가속용 마지막 회전 시각
         st = self.window.settings
         st.accel.setChecked(bool(self.cfg.get("encoder_accel", True)))
         st.accel_changed.connect(self.on_accel_changed)
+        st.brightness.blockSignals(True)
+        st.brightness.setValue(int(self.cfg.get("tft_brightness", 100)))
+        st.bright_lb.setText(f"{st.brightness.value()}%")
+        st.brightness.blockSignals(False)
+        st.blank.setChecked(bool(self.cfg.get("tft_blank_on_lock", True)))
+        st.brightness_changed.connect(self.on_brightness_changed)
+        st.blank_changed.connect(self.on_blank_changed)
+        st.autostart.blockSignals(True)
+        st.autostart.setChecked(system.autostart_enabled())
+        st.autostart.blockSignals(False)
+        st.autostart_changed.connect(self.on_autostart_changed)
+        st.set_admin(system.is_admin())
+        st.admin_requested.connect(self.relaunch_admin)
+        st.update_requested.connect(self.start_bundled_ota)
+        self.board_platform = "esp32"
+        self.screen = system.ScreenWatcher(qapp)
+        self.screen.active_changed.connect(lambda _: self.push_backlight())
         self.device.ota_progress.connect(self.window.settings.ota_progress)
         self.device.ota_done.connect(self.on_ota_done)
         self.window.ota_requested.connect(self.start_ota)
@@ -114,6 +130,7 @@ class App(QObject):
         self.device.idle_state.connect(lambda on: log.info("대기화면 %s", "진입" if on else "해제"))
         idle.send_requested.connect(self.send_idle_image)
         idle.preview_requested.connect(lambda: self.device.send("@IDLE now"))
+        idle.reset_requested.connect(lambda: self.device.send("@IDLE clear"))  # 보드의 대기화면 GIF 삭제
         idle.settings_changed.connect(self.on_idle_settings)
         self._icon_data: dict[int, tuple[str, bytes]] = {}  # 키 -> (해시, RGB565) 마지막으로 보낸 아이콘
         self.board_version: str | None = None
@@ -125,6 +142,11 @@ class App(QObject):
         self.hotkeys.pressed.connect(lambda i: self.on_input(i, "ble"))
         self.hotkeys.start()
 
+        # TFT 상단 시계 오차 방지용 10분 주기 동기화 (USB 연결 중에만 동작)
+        self._time_timer = QTimer(self)
+        self._time_timer.setInterval(600_000)
+        self._time_timer.timeout.connect(self.push_time)
+
     # ---- 보드 상태 ----
     def set_status(self, text: str, on: bool) -> None:
         self.window.set_status(text, "USB" if on else "")
@@ -132,13 +154,26 @@ class App(QObject):
         self.tray.setToolTip(f"Macropad: {text}")
         self.tray.setIcon(self.icons["on" if on else "off"])
 
+    def push_time(self) -> None:
+        self.device.send(f"@TIME {time.strftime('%H:%M:%S')}")
+
     def on_connected(self, port: str) -> None:
         self.set_status(f"USB 연결됨 ({port})", True)
+        self.push_time()
+        self._time_timer.start()
         self.push_profile()
         self.push_idle_settings()
 
+    def on_caps(self, caps: str) -> None:
+        actions.RELEASE_SUPPORTED = "up" in caps.split()
+        self.window.macro_page.set_release_supported(actions.RELEASE_SUPPORTED)
+
     def on_disconnected(self) -> None:
+        actions.release_all()  # 키를 뗀 신호를 더는 받을 수 없으므로 멈춘다
+        actions.RELEASE_SUPPORTED = False
+        self._time_timer.stop()
         self.set_status("연결 안 됨", False)
+        self.window.settings.set_firmware_state(None, None, None, False)
 
     def on_hello(self, version: str) -> None:
         # 비정상적으로 HELLO가 연달아 들어와도 전송이 폭주하지 않도록 2초에 한 번만 처리
@@ -146,24 +181,105 @@ class App(QObject):
         if now - self._last_hello < 2.0:
             return
         self._last_hello = now
+        actions.RELEASE_SUPPORTED = False  # @CAPS up이 오면 켠다 (이전 펌웨어는 보내지 않음)
+        self.window.macro_page.set_release_supported(False)
         log.info("보드 부팅 완료 (펌웨어 %s)", version or "?")
-        self.window.settings.set_board_version(version)
-        self.board_version = version or None
+        # "@HELLO 0.8.0 rp2040" -> 버전, 보드 종류 (ESP32 펌웨어는 버전만 보낸다)
+        parts = (version or "").split()
+        self.board_version = parts[0] if parts else None
+        self.board_platform = parts[1] if len(parts) > 1 else "esp32"
         self.window.set_icon_support(self.icons_supported())
+        self.window.settings.set_board_version(self.board_version or "")
+        latest = (fwbundle.bundled(self.board_platform) or {}).get("version")
+        newer = fwbundle.update_available(self.board_platform, self.board_version)
+        self.window.settings.set_firmware_state(self.board_platform, self.board_version, latest, bool(newer))
+        if newer:
+            log.info("새 펌웨어 %s 있음 (보드 %s) -> 설정 탭에서 업데이트", newer, self.board_version)
+        self.push_time()
         self.push_profile()
         self.push_idle_settings()
+        self.push_backlight()
+
+    # ---- TFT 백라이트 (RP2040 보드, ESP32 시제품은 명령을 무시) ----
+    def push_backlight(self) -> None:
+        self.device.send(f"@BL {int(self.cfg.get('tft_brightness', 100))}")
+        off = bool(self.cfg.get("tft_blank_on_lock", True)) and not self.screen.active
+        self.device.send(f"@BLOFF {1 if off else 0}")
+
+    def on_brightness_changed(self, v: int) -> None:
+        self.cfg["tft_brightness"] = int(v)
+        config.save(self.cfg)
+        self.device.send(f"@BL {int(v)}")
+
+    def on_blank_changed(self, on: bool) -> None:
+        self.cfg["tft_blank_on_lock"] = bool(on)
+        config.save(self.cfg)
+        self.push_backlight()
+
+    # ---- Windows ----
+    def on_autostart_changed(self, on: bool) -> None:
+        if not system.set_autostart(on):
+            st = self.window.settings
+            st.autostart.blockSignals(True)
+            st.autostart.setChecked(system.autostart_enabled())
+            st.autostart.blockSignals(False)
+            self.window.toast.show_message("자동 실행 설정을 바꾸지 못했습니다. 다시 시도해 주세요.")
+            return
+        log.info("Windows 시작 시 자동 실행: %s", "켬" if on else "끔")
+
+    def relaunch_admin(self) -> None:
+        self.window.flush_save()
+        if system.relaunch_as_admin():
+            self.quit()  # 새(관리자) 프로세스가 잠금 파일을 받아 이어서 실행
+        else:
+            self.window.toast.show_message("관리자 권한 실행이 취소되었습니다.")
+
+    def on_hidden_to_tray(self) -> None:
+        if self.cfg.get("tray_hint_shown"):
+            return
+        self.cfg["tray_hint_shown"] = True
+        config.save(self.cfg)
+        self.tray.showMessage("Macropad는 계속 실행 중입니다",
+                              "창을 닫아도 작업 표시줄 오른쪽 아래 트레이에서 키 입력을 처리합니다. "
+                              "완전히 끄려면 트레이 아이콘을 오른쪽 클릭 -> 종료.",
+                              QSystemTrayIcon.Information, 6000)
+
+    def _fill_profile_menu(self) -> None:
+        m = self.profile_menu
+        m.clear()
+        for i, prof in enumerate(self.cfg["profiles"]):
+            a = m.addAction(prof["name"], lambda i=i: self.set_profile(i))
+            a.setCheckable(True)
+            a.setChecked(i == self.cfg["active"])
 
     # ---- 펌웨어 업데이트 ----
+    def start_bundled_ota(self) -> None:
+        image = fwbundle.bundled_image(self.board_platform)
+        if not image:
+            self.window.settings.ota_done(False, "이 보드용 펌웨어가 앱에 들어 있지 않습니다.")
+            return
+        self._send_ota(image)
     def start_ota(self, path: str) -> None:
         try:
             image = Path(path).read_bytes()
         except OSError as e:
             self.window.settings.ota_done(False, f"파일을 읽을 수 없습니다: {e}")
             return
-        # ESP32 앱 이미지는 0xE9로 시작한다 (잘못된 파일 방지)
-        if len(image) < 1024 or image[0] != 0xE9:
+        # 잘못된 파일 방지: ESP32 앱 이미지는 0xE9로 시작한다. RP2040 이미지는 그 매직이 없으므로
+        # 보드 종류와 파일 종류가 엇갈리지 않게만 막는다.
+        platform = getattr(self, "board_platform", "esp32")
+        if len(image) < 1024:
+            self.window.settings.ota_done(False, "펌웨어(.bin) 파일이 아닙니다.")
+            return
+        if platform == "esp32" and image[0] != 0xE9:
             self.window.settings.ota_done(False, "ESP32 펌웨어(.bin) 파일이 아닙니다.")
             return
+        if platform == "rp2040" and image[0] == 0xE9:
+            self.window.settings.ota_done(False, "ESP32용 파일입니다. firmware_rp2040에서 빌드한 파일을 고르세요.")
+            return
+        self._send_ota(image)
+
+    def _send_ota(self, image: bytes) -> None:
         if not self.device.request_ota(image):
             self.window.settings.ota_done(False, "보드가 연결되어 있지 않거나 이미 업데이트 중입니다.")
             return
@@ -200,16 +316,17 @@ class App(QObject):
         a = self.cfg["active"]
         name = "".join(c if 0x20 <= ord(c) < 0x7F else "?" for c in config.profile(self.cfg, a)["name"])
         self.device.send(f"@PROFILE {name}")
+        self.device.send(f"@PROFPAGE {a} {len(self.cfg['profiles'])}")
         for i in range(config.INPUT_COUNT):
             self.device.send(f"@LABEL {i} {config.label_for(self.cfg, a, i)}")
         self.push_icons()
 
     def icons_supported(self) -> bool | None:
-        """키 아이콘은 펌웨어 0.7.0부터. 버전을 아직 모르면 None."""
+        """키 아이콘은 펌웨어 0.9.0부터 (칸 크기 51x48). 버전을 아직 모르면 None."""
         if not self.board_version:
             return None
         try:
-            return tuple(int(x) for x in self.board_version.split(".")[:3]) >= (0, 7, 0)
+            return tuple(int(x) for x in self.board_version.split(".")[:3]) >= (0, 9, 0)
         except ValueError:
             return None
 
@@ -277,7 +394,7 @@ class App(QObject):
         log.info("%s (%s) -> %s %s%s", name, inp.get("label", ""), inp["action"].get("type"),
                  inp["action"].get("value"), f" x{repeat}" if repeat > 1 else "")
         for _ in range(repeat):
-            actions.execute(inp.get("action"))
+            actions.execute(inp.get("action"), idx)
 
     def _accel_repeat(self, idx: int) -> int:
         """왼쪽 엔코더를 빠르게 돌리면 반복 횟수를 늘린다 (간격 40ms 미만 x3, 100ms 미만 x2)."""
@@ -302,7 +419,7 @@ class App(QObject):
         self.qapp.quit()
 
 
-def setup_logging() -> QtLogHandler:
+def setup_logging() -> None:
     config.CONFIG_DIR.mkdir(parents=True, exist_ok=True)
     root = logging.getLogger()
     root.setLevel(logging.DEBUG)
@@ -310,14 +427,10 @@ def setup_logging() -> QtLogHandler:
                              encoding="utf-8")
     fh.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
     root.addHandler(fh)
-    qh = QtLogHandler()
-    qh.setLevel(logging.INFO)
-    root.addHandler(qh)
     if sys.stdout:  # pythonw에서는 None
         sh = logging.StreamHandler(sys.stdout)
         sh.setLevel(logging.INFO)
         root.addHandler(sh)
-    return qh
 
 
 def main() -> int:
@@ -331,13 +444,12 @@ def main() -> int:
     apply_theme(qapp)
 
     lock = QLockFile(str(Path(tempfile.gettempdir()) / "macropad-app.lock"))
-    if not lock.tryLock(100):
+    if not lock.tryLock(8000 if "--wait-lock" in sys.argv else 100):
         print("Macropad 앱이 이미 실행 중입니다.")
         return 0
 
-    qh = setup_logging()
+    setup_logging()
     app = App(qapp)
-    qh.message.connect(app.window.log_view.appendPlainText)
     log.info("Macropad 앱 시작 (설정: %s)", config.CONFIG_PATH)
     if "--show" in sys.argv:
         app.show_window()

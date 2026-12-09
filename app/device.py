@@ -15,7 +15,8 @@ from serial.tools import list_ports
 log = logging.getLogger(__name__)
 
 BAUD = 115200
-KNOWN_VIDS = {0x10C4: "CP210x", 0x1A86: "CH340", 0x0403: "FTDI"}
+KNOWN_VIDS = {0x10C4: "CP210x", 0x1A86: "CH340", 0x0403: "FTDI",
+              0x2E8A: "RP2040"}  # RP2040 PCB (USB 직결, firmware_rp2040/)
 
 
 def find_port() -> str | None:
@@ -32,6 +33,8 @@ class Device(QThread):
     disconnected = Signal()
     hello = Signal(str)           # 펌웨어 버전 (보드 부팅 완료)
     input_event = Signal(int)     # @EV <번호>
+    input_released = Signal(int)  # @UP <번호> (키 뗌, 펌웨어 0.8.1+)
+    caps = Signal(str)            # @CAPS <기능...>
     log_line = Signal(str)        # 펌웨어 디버그 로그
     ota_progress = Signal(int, int)   # 보낸 바이트, 전체 바이트 (펌웨어 업데이트)
     ota_done = Signal(bool, str)      # 성공 여부, 메시지
@@ -109,7 +112,11 @@ class Device(QThread):
             line = raw.decode("utf-8", errors="replace").strip()
             if line.startswith(prefixes):
                 return line
-            if line.startswith(("@EV ", "@IDLE ", "@ICONSET ")):
+            for p in prefixes:
+                idx = line.find(p)
+                if idx > 0:  # 속도 전환 노이즈 뒤에 정상 응답이 이어 붙은 경우 복구
+                    return line[idx:]
+            if line.startswith(("@EV ", "@UP ", "@IDLE ", "@ICONSET ")):
                 self._handle(line)  # 전송 중에 눌린 키도 놓치지 않는다
             elif line:
                 log.debug("보드(전송 중): %s", line)
@@ -150,6 +157,7 @@ class Device(QThread):
         line = self._wait_line(s, (f"{prefix} READY", f"{prefix} ERR"), 10)
         if line != f"{prefix} READY":
             return "fail", line or "보드 응답 없음 (펌웨어가 이 기능을 지원하지 않을 수 있음)"
+        baud_switched = False
         try:
             if baud:
                 s.flush()
@@ -165,11 +173,14 @@ class Device(QThread):
                     if baud and sent == min(self.CHUNK, total) and line is None:
                         return "fast_fail", ""  # 보드가 고속을 지원하지 않는 펌웨어
                     return "fail", line or "전송 중 응답 없음"
+                if sent >= total and baud:
+                    s.baudrate = BAUD  # 마지막 ACK 직후 즉시 기본 속도로 복귀 (UI 시그널 전)
+                    baud_switched = True
                 if progress:
                     progress.emit(sent, total)
         finally:
-            if baud:
-                s.baudrate = BAUD  # 마지막 ACK 후 보드도 기본 속도로 돌아온다
+            if baud and not baud_switched:
+                s.baudrate = BAUD  # 중단/오류 시에도 기본 속도로 복구
         line = self._wait_line(s, (f"{prefix} OK", f"{prefix} ERR"), 15)
         if line != f"{prefix} OK":
             return "fail", line or "검증 응답 없음"
@@ -290,6 +301,13 @@ class Device(QThread):
                 self.input_event.emit(int(line[4:]))
             except ValueError:
                 log.warning("잘못된 이벤트: %s", line)
+        elif line.startswith("@UP "):
+            try:
+                self.input_released.emit(int(line[4:]))
+            except ValueError:
+                pass
+        elif line.startswith("@CAPS"):
+            self.caps.emit(line[5:].strip())
         elif line.startswith("@IDLE "):
             self.idle_state.emit(line[6:].strip() == "1")
         elif line.startswith("@ICONSET NEED "):

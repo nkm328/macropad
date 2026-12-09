@@ -28,6 +28,9 @@ DEFAULT_CONFIG: dict = {
     "idle": {"seconds": 300, "wake_executes": False, "media": ""},
     "active": 0,  # 현재 프로필 번호 (오른쪽 엔코더 / 탭으로 전환)
     "encoder_accel": True,  # 왼쪽 엔코더를 빠르게 돌리면 동작 반복
+    "tft_brightness": 100,  # TFT 백라이트 % (RP2040 보드)
+    "tft_blank_on_lock": True,  # PC 잠금/모니터 꺼짐/절전 시 TFT 끄기
+    "tray_hint_shown": False,  # 창을 처음 닫을 때 "트레이에서 계속 실행" 안내를 보였는지
     "profiles": [
         {
             "name": "Default",
@@ -44,7 +47,14 @@ DEFAULT_CONFIG: dict = {
             },
         }
     ],
+    # 매크로: 여러 단계를 순서대로 실행. 키 동작 {"type": "macro", "value": <id>}로 할당한다.
+    # 단계 = {"type": keys/text/run/media/delay, "value": ...} (delay 값은 ms)
+    "macros": [],
 }
+MAX_MACROS = 64
+MACRO_STEP_TYPES = [("keys", "단축키"), ("text", "텍스트 입력"),
+                    ("mouse", "마우스 클릭"), ("wheel", "마우스 휠"), ("run", "프로그램/파일/URL 실행"),
+                    ("media", "미디어 키"), ("delay", "대기")]
 
 
 def load() -> dict:
@@ -69,7 +79,39 @@ def load() -> dict:
     idle = cfg.setdefault("idle", {})
     secs = int(idle.get("seconds", 300))
     idle["seconds"] = 0 if secs <= 0 else max(IDLE_MIN_SECONDS, secs)  # 최소 1분 (0 = 끔)
+    cfg["macros"] = [m for m in cfg.get("macros") or [] if isinstance(m, dict) and m.get("id")]
+    for m in cfg["macros"]:
+        m.setdefault("name", "매크로")
+        m.setdefault("label", "Macro")
+        m.setdefault("steps", [])
+        for st in m["steps"]:  # 없앤 단계 종류 "키 길게 누르기" -> 단축키
+            if st.get("type") == "hold":
+                st["type"], st["value"] = "keys", str((st.get("value") or {}).get("keys", ""))
+        if "mode" not in m:  # 예전 설정: repeat (0 = 멈출 때까지)
+            r = int(m.pop("repeat", 1))
+            m["mode"] = "toggle" if r == 0 else "count" if r > 1 else "once"
+            m["count"] = max(2, r) if r > 1 else 2
+        m.setdefault("count", 2)
+        m.setdefault("interval", 50)
     return cfg
+
+
+def new_macro(cfg: dict) -> dict:
+    """빈 매크로 (id는 겹치지 않게)."""
+    ids = {m["id"] for m in cfg.get("macros", [])}
+    n = 1
+    while f"m{n}" in ids:
+        n += 1
+    names = {m["name"] for m in cfg.get("macros", [])}
+    k = len(cfg.get("macros", [])) + 1
+    while f"매크로 {k}" in names:
+        k += 1
+    return {"id": f"m{n}", "name": f"매크로 {k}", "label": f"Macro{k}"[:LABEL_MAX_LEN], "steps": [],
+            "mode": "once", "count": 2, "interval": 50}
+
+
+def macro(cfg: dict, macro_id: str) -> dict | None:
+    return next((m for m in cfg.get("macros", []) if m["id"] == macro_id), None)
 
 
 def save(cfg: dict) -> None:
