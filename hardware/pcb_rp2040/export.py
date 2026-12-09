@@ -43,6 +43,7 @@ LCSC = {
     ("W25Q64JVSSIQ", "SOIC-8_5.3x5.3mm_P1.27mm"): ("C179171", "W25Q64JVSSIQ"),
     ("12MHz", "Crystal_SMD_3225-4Pin_3.2x2.5mm"): ("C9002", "X322512MSB4SI"),
     ("USB-C", "USB_C_Receptacle_HRO_TYPE-C-31-M-12"): ("C165948", "TYPE-C-31-M-12"),
+    ("AO3401A", "SOT-23"): ("C15127", "AO3401A"),
     ("BOOTSEL", "SW_SPST_EVQP7A"): ("C79167", "EVQP7A01P"),
     ("RESET", "SW_SPST_EVQP7A"): ("C79167", "EVQP7A01P"),
 }

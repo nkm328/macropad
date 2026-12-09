@@ -2,7 +2,7 @@
   (version "D")
   (design
     (source "schematic.py")
-    (date "12/05/2026 01:17 AM")
+    (date "12/05/2026 03:01 AM")
     (tool "SKiDL (2.3.0)")
     (sheet
       (number 1)
@@ -835,6 +835,30 @@
       (component_classes)
       (tstamps "a82a6ffd-2fe6-54a5-bcdb-89eaec936efd"))
     (comp
+      (ref "Q1")
+      (value "AO3401A")
+      (description "-4.0A Id, -30V Vds, P-Channel MOSFET, SOT-23")
+      (footprint "Package_TO_SOT_SMD:SOT-23")
+      (fields
+        (field
+          (name "Description") "-4.0A Id, -30V Vds, P-Channel MOSFET, SOT-23")
+        (field
+          (name "Footprint") "Package_TO_SOT_SMD:SOT-23")
+        (field
+          (name "Datasheet") "http://www.aosmd.com/pdfs/datasheet/AO3401A.pdf")
+        (field
+          (name "SKiDL Tag") "Q1_1")
+        (field
+          (name "SKiDL Line") "schematic.py:36"))
+      (libsource
+        (lib "Transistor_FET")
+        (part "AO3401A"))
+      (sheetpath
+        (names "/")
+        (tstamps "/"))
+      (component_classes)
+      (tstamps "d8b24c7e-4890-5e3f-ba39-4a9ac312e651"))
+    (comp
       (ref "R1")
       (value "5.1k")
       (description "Resistor")
@@ -906,6 +930,30 @@
         (tstamps "/"))
       (component_classes)
       (tstamps "839c8174-9f80-55b2-8e19-e8d2a5be4b23"))
+    (comp
+      (ref "R12")
+      (value "10k")
+      (description "Resistor")
+      (footprint "Resistor_SMD:R_0402_1005Metric")
+      (fields
+        (field
+          (name "Description") "Resistor")
+        (field
+          (name "Footprint") "Resistor_SMD:R_0402_1005Metric")
+        (field
+          (name "Datasheet") "~")
+        (field
+          (name "SKiDL Tag") "R_10k_6")
+        (field
+          (name "SKiDL Line") "schematic.py:36"))
+      (libsource
+        (lib "Device")
+        (part "R"))
+      (sheetpath
+        (names "/")
+        (tstamps "/"))
+      (component_classes)
+      (tstamps "e502f45c-841d-5fea-b823-8183069f044a"))
     (comp
       (ref "R2")
       (value "5.1k")
@@ -1560,8 +1608,8 @@
         (pin "1")
         (pintype "PASSIVE"))
       (node
-        (ref "J2")
-        (pin "8")
+        (ref "Q1")
+        (pin "2")
         (pintype "PASSIVE"))
       (node
         (ref "R10")
@@ -1569,6 +1617,10 @@
         (pintype "PASSIVE"))
       (node
         (ref "R11")
+        (pin "1")
+        (pintype "PASSIVE"))
+      (node
+        (ref "R12")
         (pin "1")
         (pintype "PASSIVE"))
       (node
@@ -2205,6 +2257,22 @@
         (pintype "BIDIRECTIONAL")))
     (net
       (code 30)
+      (name "TFT_BL")
+      (class "Default")
+      (node
+        (ref "Q1")
+        (pin "1")
+        (pintype "INPUT"))
+      (node
+        (ref "R12")
+        (pin "2")
+        (pintype "PASSIVE"))
+      (node
+        (ref "U1")
+        (pin "32")
+        (pintype "BIDIRECTIONAL")))
+    (net
+      (code 31)
       (name "TFT_CS")
       (class "Default")
       (node
@@ -2216,7 +2284,7 @@
         (pin "28")
         (pintype "BIDIRECTIONAL")))
     (net
-      (code 31)
+      (code 32)
       (name "TFT_DC")
       (class "Default")
       (node
@@ -2228,7 +2296,19 @@
         (pin "27")
         (pintype "BIDIRECTIONAL")))
     (net
-      (code 32)
+      (code 33)
+      (name "TFT_LED")
+      (class "Default")
+      (node
+        (ref "J2")
+        (pin "8")
+        (pintype "PASSIVE"))
+      (node
+        (ref "Q1")
+        (pin "3")
+        (pintype "PASSIVE")))
+    (net
+      (code 34)
       (name "TFT_RESET")
       (class "Default")
       (node
@@ -2240,7 +2320,7 @@
         (pin "31")
         (pintype "BIDIRECTIONAL")))
     (net
-      (code 33)
+      (code 35)
       (name "TFT_SCK")
       (class "Default")
       (node
@@ -2252,7 +2332,7 @@
         (pin "29")
         (pintype "BIDIRECTIONAL")))
     (net
-      (code 34)
+      (code 36)
       (name "TFT_SDA")
       (class "Default")
       (node
@@ -2264,7 +2344,7 @@
         (pin "30")
         (pintype "BIDIRECTIONAL")))
     (net
-      (code 35)
+      (code 37)
       (name "USB_DM")
       (class "Default")
       (node
@@ -2276,7 +2356,7 @@
         (pin "46")
         (pintype "BIDIRECTIONAL")))
     (net
-      (code 36)
+      (code 38)
       (name "USB_DM_C")
       (class "Default")
       (node
@@ -2300,7 +2380,7 @@
         (pin "6")
         (pintype "PASSIVE")))
     (net
-      (code 37)
+      (code 39)
       (name "USB_DP")
       (class "Default")
       (node
@@ -2312,7 +2392,7 @@
         (pin "47")
         (pintype "BIDIRECTIONAL")))
     (net
-      (code 38)
+      (code 40)
       (name "USB_DP_C")
       (class "Default")
       (node
@@ -2336,7 +2416,7 @@
         (pin "4")
         (pintype "PASSIVE")))
     (net
-      (code 39)
+      (code 41)
       (name "VBUS")
       (class "Default")
       (node
@@ -2360,7 +2440,7 @@
         (pin "B9")
         (pintype "PASSIVE")))
     (net
-      (code 40)
+      (code 42)
       (name "XIN")
       (class "Default")
       (node
@@ -2376,7 +2456,7 @@
         (pin "1")
         (pintype "PASSIVE")))
     (net
-      (code 41)
+      (code 43)
       (name "XOUT_X")
       (class "Default")
       (node

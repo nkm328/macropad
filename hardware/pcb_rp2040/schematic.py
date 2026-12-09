@@ -233,7 +233,7 @@ for idx, (ref, pa, pb, ps) in enumerate((("ENC1", 6, 7, 8), ("ENC2", 9, 10, 11))
 # 시제품(ESP32 빵판)에서 동작 확인한 모듈을 그대로 꽂는다. PCB에는 1x8 암 헤더 소켓(J2)만 단다.
 # 모듈 핀(실크 순서): 1 VCC, 2 GND, 3 CS, 4 RESET, 5 A0, 6 SDA, 7 SCK, 8 LED
 #   VCC: 5V (모듈 J1 열림 상태 = 모듈 AMS1117이 3.3V 생성, 시제품과 같음). J1을 쇼트한 모듈이면 VCC에 5V 금지.
-#   LED: 백라이트, 3.3V 직결로 상시 켜짐 (시제품과 같음)
+#   LED: 백라이트. Q1(P-MOSFET)로 3.3V를 켜고 끈다 (GP21 PWM, 아래 백라이트 블록)
 #   로직: 3.3V (RP2040 직결)
 # 조립: 모듈 화면이 위, 헤더가 화면 왼쪽(시제품 빵판과 같은 방향) -> 위쪽 끝 LED, 아래쪽 끝 VCC.
 #       반대쪽 끝은 케이스 윗판이 받친다.
@@ -241,7 +241,8 @@ J2 = part("Connector_Generic", "Conn_01x08", "TFT module", "Connector_PinSocket_
           "PinSocket_1x08_2.54mm", "J2")
 J2[1] += v5               # VCC
 J2[2] += gnd              # GND
-J2[8] += v3               # LED (백라이트 상시 켜짐)
+tft_led = Net("TFT_LED")
+J2[8] += tft_led          # LED (백라이트, Q1 드레인)
 for pin, (name, gp) in zip((3, 4, 5, 6, 7), {"CS": 17, "RESET": 20, "DC": 16, "SDA": 19, "SCK": 18}.items()):
     n = Net(f"TFT_{name}")
     U1[f"GPIO{gp}"] += n
@@ -250,13 +251,30 @@ c = C("1uF", mpn="CL05A105KA5NQNC")  # 모듈 전원(5V) 디커플링 (소켓 �
 c[1] += v5
 c[2] += gnd
 
+# ===================== TFT 백라이트 제어 (밝기 PWM, PC 잠금/절전 시 끄기) =====================
+# 하이사이드 P-MOSFET: S = +3V3, D = 모듈 LED 핀, G = GP21.
+#   GP21 LOW  -> Vgs = -3.3V -> 켜짐 (AO3401A Vgs(th) -0.5 ~ -1.3V, Rds(on) @-2.5V 약 85mOhm)
+#   GP21 HIGH -> Vgs = 0     -> 꺼짐
+#   펌웨어가 시작하기 전(리셋, 부팅 중 GPIO 입력 상태)에는 R13 풀업으로 꺼져 있다 -> 부팅 직후 깨진 화면이 보이지 않음
+# 모듈 백라이트 전류(약 20~40mA, 모듈 쪽 저항으로 제한)는 시제품의 3.3V 직결과 같다. AO3401A 최대 4A로 여유.
+# PWM 주파수는 펌웨어에서 약 1kHz (깜빡임이 보이지 않고 MOSFET 스위칭 손실 무시 수준).
+bl = Net("TFT_BL")
+U1["GPIO21"] += bl
+q1 = part("Transistor_FET", "AO3401A", "AO3401A", "Package_TO_SOT_SMD:SOT-23", "AO3401A", "Q1")
+q1["G"] += bl
+q1["S"] += v3
+q1["D"] += tft_led
+r_bl = R("10k", "0402WGF1002TCE")  # 게이트 풀업 (기본 꺼짐)
+r_bl[1] += v3
+r_bl[2] += bl
+
 # ===================== 기구 =====================
 # 케이스 고정: M3 6개 (네 모서리 + 키 영역이 휘지 않게 좌우 가운데). 3D 프린팅 케이스의 열압입 인서트용
 for i in range(6):
     part("Mechanical", "MountingHole", "M3", "MountingHole:MountingHole_3.2mm_M3", ref=f"H{i + 1}")
 
-# 남는 GPIO는 연결하지 않음 (GP12~15, GP21~29) -> ERC 미연결 경고 제외
-for gp in (12, 13, 14, 15, 21, 22, 23, 24, 25, 26, 27, 28, 29):
+# 남는 GPIO는 연결하지 않음 (GP12~15, GP22~29) -> ERC 미연결 경고 제외. GP21 = 백라이트
+for gp in (12, 13, 14, 15, 22, 23, 24, 25, 26, 27, 28, 29):
     U1[f"GPIO{gp}" + ("/ADC" + str(gp - 26) if gp >= 26 else "")].do_erc = False
 
 if __name__ == "__main__":
