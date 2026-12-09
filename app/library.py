@@ -67,7 +67,7 @@ PRESETS: list[tuple[str, list[tuple[str, str, str, str]]]] = [
         ("게임 바 녹화 시작/중지", "Record", "keys", "win+alt+r"),
         ("게임 바 최근 장면 저장", "Clip", "keys", "win+alt+g"),
     ]),
-    ("창 / 가상 데스크톱", [
+    ("창 · 데스크톱", [
         ("창 닫기", "Close", "keys", "alt+f4"),
         ("창 전환", "Switch", "keys", "alt+tab"),
         ("최대화", "Max", "keys", "win+up"),
@@ -233,19 +233,21 @@ class LibraryPanel(QFrame):
         self.search = QLineEdit()
         self.search.setPlaceholderText("검색 (예: 복사, 볼륨, win+l)")
         self.search.setClearButtonEnabled(True)
+        self.search.setFocusPolicy(Qt.ClickFocus)  # 창을 열 때 검색창이 먼저 포커스를 받지 않게
         self.search.textChanged.connect(self._filter)
 
         self.tree = _Tree()
         self.tree.setObjectName("libraryTree")
         self.tree.setHeaderHidden(True)
         self.tree.setRootIsDecorated(False)
-        self.tree.setIndentation(10)
+        self.tree.setIndentation(8)
         self.tree.setColumnCount(2)
         self.tree.header().setStretchLastSection(False)
         self.tree.header().setSectionResizeMode(0, QHeaderView.Stretch)
         self.tree.header().setSectionResizeMode(1, QHeaderView.Fixed)
-        self.tree.header().resizeSection(1, 108)  # 이름이 우선 보이게 단축키 열은 고정 폭
+        self.tree.header().resizeSection(1, 88)  # 이름이 우선 보이게 단축키 열은 고정 폭
         self.tree.setTextElideMode(Qt.ElideRight)
+        self.tree.setViewportMargins(0, 0, 4, 0)
         self.tree.setDragEnabled(True)
         self.tree.setDragDropMode(QAbstractItemView.DragOnly)
         self.tree.setSelectionMode(QAbstractItemView.SingleSelection)
@@ -262,7 +264,11 @@ class LibraryPanel(QFrame):
         self.tree.itemCollapsed.connect(lambda it: it.setIcon(0, self._icons[False]))
         found = games.installed_games()
         cats = list(PRESETS)
-        cats.insert(len(cats) - 1, ("게임 (설치됨)", [(t, lb, "run", u) for t, lb, u in found]))
+        cats.insert(len(cats) - 1, ("설치된 게임", [(t, lb, "run", u) for t, lb, u in found]))
+        # 맨 위: 사용자가 만든 매크로 (set_macros로 채움)
+        self.macro_head = QTreeWidgetItem(["매크로", "0"])
+        self._style_head(self.macro_head)
+        self.tree.addTopLevelItem(self.macro_head)
         for cat, items in cats:
             head = QTreeWidgetItem([cat, str(len(items))])
             head.setTextAlignment(1, Qt.AlignRight | Qt.AlignVCenter)
@@ -298,7 +304,7 @@ class LibraryPanel(QFrame):
         hint.setWordWrap(True)
 
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(16, 22, 16, 16)
+        lay.setContentsMargins(16, 22, 10, 16)  # 오른쪽을 좁혀 스크롤바가 패널 가장자리로
         lay.setSpacing(10)
         lay.addWidget(eyebrow)
         lay.addSpacing(-8)
@@ -310,6 +316,40 @@ class LibraryPanel(QFrame):
         row.addWidget(self.assign_btn, 1)
         lay.addLayout(row)
         self._update_btn()
+
+    def _style_head(self, head: QTreeWidgetItem) -> None:
+        head.setIcon(0, self._icons[False])
+        head.setFlags(Qt.ItemIsEnabled)
+        head.setData(0, Qt.UserRole + 1, "category")
+        f = head.font(0)
+        f.setPixelSize(11)
+        f.setBold(True)
+        head.setFont(0, f)
+        head.setForeground(0, QColor("#666D7A"))
+        head.setTextAlignment(1, Qt.AlignRight | Qt.AlignVCenter)
+        head.setForeground(1, QColor("#666D7A"))
+        head.setSizeHint(0, QSize(0, 30))
+
+    def set_macros(self, macros: list[dict]) -> None:
+        """매크로 분류를 다시 채운다 (펼침 상태 유지)."""
+        head = self.macro_head
+        head.takeChildren()
+        for m in macros:
+            it = QTreeWidgetItem(head, [m["name"], f"{len(m['steps'])}단계"])
+            it.setTextAlignment(1, Qt.AlignRight | Qt.AlignVCenter)
+            it.setForeground(1, QColor("#666D7A"))
+            it.setFont(1, self._mono)
+            it.setToolTip(0, f"{m['name']}  ·  {len(m['steps'])}단계  ·  화면 이름 {m.get('label') or '-'}")
+            it.setData(0, Qt.UserRole, preset_input(m.get("label", ""), "macro", m["id"]))
+            it.setData(0, Qt.UserRole + 2, f"매크로 {m['name']} {m.get('label', '')}".lower())
+            it.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsDragEnabled)
+        if not macros:
+            hint = QTreeWidgetItem(head, ["상단 [매크로] 탭에서 만들 수 있습니다"])
+            hint.setFlags(Qt.ItemIsEnabled)
+            hint.setForeground(0, QColor("#666D7A"))
+            hint.setData(0, Qt.UserRole + 2, "매크로")
+        head.setText(1, str(len(macros)))
+        self._filter(self.search.text())
 
     def set_target(self, name: str) -> None:
         self.assign_btn.setText(f"{name}에 할당")

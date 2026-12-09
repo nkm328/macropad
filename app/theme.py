@@ -182,11 +182,13 @@ QTabBar#profileTabBar::tab {
     color: #9CA3AF;
     border: 1px solid transparent;
     border-radius: 6px;
-    padding: 2px 6px 2px 10px;
+    padding: 2px 8px 2px 10px;
     margin-right: 4px;
+    min-width: 48px;
+    max-width: 136px;
     min-height: 22px;
     max-height: 22px;
-    font-size: 12.5px;
+    font-size: 12px;
     font-weight: 500;
 }
 
@@ -203,9 +205,17 @@ QTabBar#profileTabBar::tab:selected {
 }
 
 QTabBar#profileTabBar QToolButton {
-    background-color: #14161A;
+    background-color: #1D2026;
     border: 1px solid #262930;
     border-radius: 4px;
+    min-width: 20px;
+    max-width: 20px;
+    min-height: 24px;
+    max-height: 24px;
+}
+
+QTabBar#profileTabBar QToolButton:hover {
+    background-color: #252830;
 }
 
 QTabBar#profileTabBar QToolButton#profileCloseBtn {
@@ -246,6 +256,28 @@ QToolButton#profileAddBtn:hover {
     background-color: #1D2026;
     border: 1px solid #3F4552;
     color: #F2F4F7;
+}
+
+QToolButton#profileListBtn {
+    background-color: transparent;
+    color: #9CA3AF;
+    border: 1px solid #3F4552;
+    border-radius: 6px;
+    font-size: 11px;
+    min-width: 26px;
+    max-width: 26px;
+    min-height: 26px;
+    max-height: 26px;
+    padding: 0px;
+}
+
+QToolButton#profileListBtn:hover {
+    background-color: #1D2026;
+    color: #F2F4F7;
+}
+
+QToolButton#profileListBtn::menu-indicator {
+    image: none;
 }
 
 QToolButton#profileAddBtn:disabled {
@@ -306,14 +338,6 @@ QFrame#inspectorPanel, QFrame#previewDock {
     border: none;
     border-left: 1px solid #202329;
     border-radius: 0px;
-}
-
-QFrame#logToolbar {
-    background-color: #14161A;
-    border: none;
-    border-bottom: 1px solid #202329;
-    min-height: 40px;
-    max-height: 40px;
 }
 
 QFrame[card="true"] {
@@ -539,6 +563,14 @@ QPushButton[variant="danger"] {
     color: #FFFFFF;
 }
 
+QPushButton[variant="success"] {
+    background-color: #16A34A;
+    border: 1px solid #22C55E;
+    color: #FFFFFF;
+    padding: 7px 18px;
+    font-weight: 700;
+}
+
 QPushButton[variant="danger"]:hover {
     background-color: #EF4444;
 }
@@ -574,16 +606,6 @@ QLabel#tftPreview {
     color: #666D7A;
     border: 1px solid #090A0D;
     border-radius: 8px;
-    font-size: 12px;
-}
-
-QPlainTextEdit#logView {
-    background-color: #0A0B0D;
-    color: #D1D5DB;
-    border: none;
-    border-radius: 0px;
-    padding: 14px 20px;
-    font-family: "Cascadia Mono", "Consolas", "Malgun Gothic", monospace;
     font-size: 12px;
 }
 
@@ -659,6 +681,12 @@ QTabBar#profileTabBar QToolButton::right-arrow { image: url(%ARROW_RIGHT%); widt
 QWidget#settingsColumn { background-color: transparent; }
 QFrame#windowFrame[native="true"] { border: none; }
 QFrame#tftBezel { background-color: #1B1E25; border: 1px solid #2A2E38; border-radius: 10px; }
+QFrame#toast {
+    background-color: #1D2026;
+    border: 1px solid #3F4552;
+    border-radius: 8px;
+}
+QFrame#toast QPushButton[variant="ghost"] { color: #22D3EE; }
 
 /* ===== 동작 라이브러리 (좌측 패널) ===== */
 QFrame#libraryPanel {
@@ -674,7 +702,7 @@ QTreeWidget#libraryTree {
     font-size: 13px;
 }
 QTreeWidget#libraryTree::item {
-    padding: 6px 8px;
+    padding: 6px 12px 6px 8px;
     border-radius: 6px;
 }
 QTreeWidget#libraryTree::item:hover {
@@ -687,6 +715,52 @@ QTreeWidget#libraryTree::item:selected {
 }
 QPushButton[role="segment"]:disabled { color: #464B56; }
 QTreeWidget#libraryTree::branch { background: transparent; image: none; border: none; }
+
+/* ===== 매크로 탭 ===== */
+QFrame#macroListPanel {
+    background-color: #111215;
+    border: none;
+    border-right: 1px solid #202329;
+}
+QListWidget#macroList, QListWidget#stepList {
+    background-color: transparent;
+    border: none;
+    outline: none;
+    font-size: 13px;
+}
+QListWidget#stepList {
+    background-color: #0F1114;
+    border: 1px solid #2C303A;
+    border-radius: 6px;
+    padding: 4px;
+}
+QListWidget#macroList::item, QListWidget#stepList::item {
+    padding: 6px 10px;
+    border-radius: 6px;
+    color: #D1D5DB;
+}
+QListWidget#macroList::item:hover, QListWidget#stepList::item:hover { background-color: #1D2026; }
+QListWidget#macroList::item:selected, QListWidget#stepList::item:selected {
+    background-color: rgba(0, 194, 224, 0.12);
+    color: #F2F4F7;
+}
+QFrame#stepCard {
+    background-color: #15171B;
+    border: 1px solid #202329;
+    border-radius: 6px;
+}
+QLabel#macroFooter { font-size: 11.5px; }
+QToolButton#addStepBtn {
+    background-color: #1D2026;
+    color: #F2F4F7;
+    border: 1px solid #2C303A;
+    border-radius: 6px;
+    padding: 4px 12px;
+    font-size: 12px;
+    font-weight: 600;
+}
+QToolButton#addStepBtn:hover { background-color: #252830; border-color: #3F4552; }
+QToolButton#addStepBtn::menu-indicator { image: none; width: 0px; }
 
 /* ===== 인스펙터 세그먼트 (동작 / TFT 표시) ===== */
 QFrame#segment {
