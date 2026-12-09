@@ -70,7 +70,9 @@ bool transferReceive(const char *prefix, const TransferRequest &req, TransferSin
   }
   if (req.baud) {
     setBaud(TRANSFER_BASE_BAUD);
+    delay(60);  // PC USB-UART 드라이버가 기본 속도(115200)로 복귀할 여유
     while (Serial.available()) Serial.read();  // 속도 전환 중 깨진 바이트 버림
+    Serial.print('\n');  // PC 수신 버퍼에 남은 전환 노이즈를 줄바꿈으로 분리
   }
   return ok;
 }

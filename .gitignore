@@ -15,6 +15,8 @@ production/
 build/
 *.elf
 *.bin
+# 앱에 넣는 펌웨어 묶음 (설정 탭 원클릭 업데이트용, tools/bundle_firmware.py로 생성)
+!app/firmware/*.bin
 *.hex
 *.map
 # Editors / OS

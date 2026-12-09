@@ -53,7 +53,7 @@ bool setKey(uint8_t key, const char *hash) {
   char k[4];
   snprintf(k, sizeof(k), "h%u", key);
   prefs.putString(k, hashes[key]);
-  uiSetKeyPressed(key, false);  // 칸 다시 그리기
+  uiRedrawKey(key);  // 칸 다시 그리기
   return ok;
 }
 

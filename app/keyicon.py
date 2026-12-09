@@ -1,4 +1,4 @@
-"""TFT 키 칸(51x38) 아이콘 렌더링: 이미지 + 이름(글자색/크기/위치/외곽선)을 PC에서 그려 RGB565로 보낸다.
+"""TFT 키 칸(51x48) 아이콘 렌더링: 이미지 + 이름(글자색/크기/위치/외곽선)을 PC에서 그려 RGB565로 보낸다.
 
 펌웨어 ui.cpp의 CELL_W/CELL_H, icons.cpp의 ICON_BYTES와 크기가 같아야 한다.
 """
@@ -11,7 +11,7 @@ from pathlib import Path
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QImage, QPainter, QPainterPath, QPen
 
-CELL_W, CELL_H = 51, 38
+CELL_W, CELL_H = 51, 48  # 펌웨어 0.9.0부터 (이전 51x38)
 ICON_BYTES = CELL_W * CELL_H * 2
 KEY_CELLS = 6  # TFT에 칸이 있는 입력 (KEY1~6)
 RADIUS = 4

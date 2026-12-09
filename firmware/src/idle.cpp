@@ -117,11 +117,7 @@ bool upSink(const uint8_t *data, size_t len) {
   return upFile.write(data, len) == len;
 }
 
-void upProgress(int pct) {
-  char msg[16];
-  snprintf(msg, sizeof(msg), "Image %d%%", pct);
-  uiShowAction(msg);
-}
+void upProgress(int pct) { uiShowProgress("Saving Image", pct); }
 
 void receiveFile(const char *line) {
   TransferRequest req;
@@ -154,6 +150,7 @@ void receiveFile(const char *line) {
     return;
   }
   upMd5.begin();
+  uiShowProgress("Saving Image", 0);
   bool ok = transferReceive("@FILE", req, upSink, upProgress);
   upFile.close();
   upMd5.calculate();
@@ -163,11 +160,13 @@ void receiveFile(const char *line) {
   }
   if (!ok) {
     LittleFS.remove(TMP_PATH);
+    uiEndProgress();
     uiShowAction("Image fail");
     return;
   }
   LittleFS.rename(TMP_PATH, GIF_PATH);
   Serial.println("@FILE OK");
+  uiEndProgress();
   uiShowAction("Image OK");
   lastInputMs = millis();
 }
@@ -230,6 +229,15 @@ bool idleHandleCommand(const char *line) {
   if (strncmp(line, "@CFG wake ", 10) == 0) {
     wakeExecutes = line[10] == '1';
     prefs.putBool("wake", wakeExecutes);
+    return true;
+  }
+  if (strcmp(line, "@IDLE clear") == 0) {  // 앱 [초기화]: 저장된 대기화면 이미지 삭제
+    leave();
+    if (fsOk) {
+      LittleFS.remove(GIF_PATH);
+      LittleFS.remove(TMP_PATH);
+    }
+    Serial.println("@IDLE OK cleared");
     return true;
   }
   if (strcmp(line, "@IDLE now") == 0) {

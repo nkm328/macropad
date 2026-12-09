@@ -64,9 +64,19 @@ static void handleHostLine(char *line) {
     long idx = strtol(p, &end, 10);
     if (end == p || idx < 0 || idx >= LABEL_COUNT) return;
     while (*end == ' ') end++;
-    if (labelSet(idx, end) && idx < KEY_COUNT) uiSetKeyPressed(idx, false);  // 키 칸 다시 그리기
+    if (labelSet(idx, end) && idx < KEY_COUNT) uiRedrawKey(idx);  // 키 칸 다시 그리기
   } else if (strncmp(line, "@PROFILE ", 9) == 0) {
     uiSetProfile(line + 9);
+  } else if (strncmp(line, "@PROFPAGE ", 10) == 0) {
+    unsigned active = 0, total = 1;
+    if (sscanf(line + 10, "%u %u", &active, &total) == 2) {
+      uiSetProfilePage((uint8_t)active, (uint8_t)total);
+    }
+  } else if (strncmp(line, "@TIME ", 6) == 0) {
+    unsigned hh = 0, mm = 0, ss = 0;
+    if (sscanf(line + 6, "%u:%u:%u", &hh, &mm, &ss) == 3) {
+      uiSetTime((uint8_t)hh, (uint8_t)mm, (uint8_t)ss);
+    }
   }
 }
 
@@ -105,6 +115,7 @@ void setup() {
   bleKeyboard.begin();
 #endif
   Serial.printf("@HELLO %s\n", FW_VERSION);  // PC 앱이 프로필/키 이름을 다시 보낸다
+  Serial.println("@CAPS up");  // 이 펌웨어는 키 뗌(@UP)을 보낸다
 }
 
 void loop() {
@@ -132,6 +143,7 @@ void loop() {
         break;
       case InputType::KeyUp:
         uiSetKeyPressed(ev.key, false);
+        Serial.printf("@UP %u\n", ev.key);  // 키 뗌: 앱의 '누르고 있는 동안' 매크로를 멈춘다
         break;
       case InputType::EncoderTurn:
         if (consumed) break;
@@ -157,5 +169,6 @@ void loop() {
   }
 
   idleTick();
+  uiTick();
   delay(1);
 }

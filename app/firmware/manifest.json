@@ -1,0 +1,11 @@
+{
+  "esp32": {
+    "version": "0.9.0",
+    "file": "esp32.bin"
+  },
+  "rp2040": {
+    "version": "0.9.0",
+    "file": "rp2040.bin",
+    "uf2": "rp2040.uf2"
+  }
+}
