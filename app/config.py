@@ -4,8 +4,12 @@ from __future__ import annotations
 
 import copy
 import json
+import logging
 import os
+import time
 from pathlib import Path
+
+log = logging.getLogger(__name__)
 
 INPUT_COUNT = 9  # 0~5 = KEY1~6, 6 = 엔코더 시계, 7 = 반시계, 8 = 누르기
 INPUT_NAMES = ["KEY1", "KEY2", "KEY3", "KEY4", "KEY5", "KEY6", "ENC CW", "ENC CCW", "ENC PUSH"]
@@ -59,14 +63,31 @@ MACRO_STEP_TYPES = [("keys", "단축키"), ("text", "텍스트 입력"),
                     ("media", "미디어 키"), ("delay", "대기")]
 
 
+recovered_from: Path | None = None  # 설정 파일이 깨져 기본값으로 시작했으면, 따로 남겨 둔 원본
+
+
+def _read() -> dict | None:
+    """설정 파일 내용. 깨졌으면 원본을 config.broken-*.json으로 옮겨 두고 None."""
+    global recovered_from
+    try:
+        cfg = json.loads(CONFIG_PATH.read_text(encoding="utf-8-sig"))
+        if not isinstance(cfg, dict) or not isinstance(cfg.get("profiles", []), list):
+            raise ValueError("설정 형식이 아님")
+        return cfg
+    except ValueError as e:  # JSON 오류, 글자 깨짐 포함
+        recovered_from = CONFIG_DIR / f"config.broken-{time.strftime('%Y%m%d-%H%M%S')}.json"
+        CONFIG_PATH.replace(recovered_from)
+        log.error("설정 파일이 깨져 기본값으로 시작합니다 (%s). 원본: %s", e, recovered_from)
+        return None
+
+
 def load() -> dict:
-    """설정을 읽는다. 파일이 없으면 기본값으로 만든다."""
-    if not CONFIG_PATH.exists():
+    """설정을 읽는다. 파일이 없거나 깨졌으면 기본값으로 만든다."""
+    cfg = _read() if CONFIG_PATH.exists() else None
+    if cfg is None:
         cfg = copy.deepcopy(DEFAULT_CONFIG)
         save(cfg)
         return cfg
-    with CONFIG_PATH.open(encoding="utf-8") as f:
-        cfg = json.load(f)
     # 누락된 최상위 항목은 기본값으로 채움 (프로필의 "color"는 없으면 기본 강조색)
     for k, v in DEFAULT_CONFIG.items():
         cfg.setdefault(k, copy.deepcopy(v))
@@ -122,6 +143,8 @@ def save(cfg: dict) -> None:
     tmp = CONFIG_PATH.with_suffix(".tmp")
     with tmp.open("w", encoding="utf-8") as f:
         json.dump(cfg, f, ensure_ascii=False, indent=2)
+        f.flush()
+        os.fsync(f.fileno())  # 저장 직후 전원이 꺼져도 빈 파일이 되지 않게
     tmp.replace(CONFIG_PATH)  # 저장 중 종료돼도 기존 파일이 깨지지 않게
 
 

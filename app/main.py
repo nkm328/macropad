@@ -13,7 +13,7 @@ from pathlib import Path
 from PySide6.QtCore import QByteArray, QLockFile, QObject, QTimer, Qt
 from PySide6.QtGui import QAction, QIcon, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
-from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
+from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
 
 from . import actions, config, fwbundle, glyphs, imagestore, keyicon, system, volume
 from .device import Device
@@ -156,6 +156,10 @@ class App(QObject):
         self._time_timer = QTimer(self)
         self._time_timer.setInterval(600_000)
         self._time_timer.timeout.connect(self.push_time)
+        if config.recovered_from:
+            QTimer.singleShot(1500, lambda: self.tray.showMessage(
+                "Macropad 설정을 읽지 못했습니다",
+                f"설정 파일이 손상되어 기본값으로 시작했습니다. 원본은 {config.recovered_from.name}으로 남겨 두었습니다."))
 
     # ---- 보드 상태 ----
     def set_status(self, text: str, on: bool) -> None:
@@ -241,9 +245,11 @@ class App(QObject):
         log.info("Windows 시작 시 자동 실행: %s", "켬" if on else "끔")
 
     def relaunch_admin(self) -> None:
+        if not self._confirm_interrupt():
+            return
         self.window.flush_save()
         if system.relaunch_as_admin():
-            self.quit()  # 새(관리자) 프로세스가 잠금 파일을 받아 이어서 실행
+            self._shutdown()  # 새(관리자) 프로세스가 잠금 파일을 받아 이어서 실행
         else:
             self.window.toast.show_message("관리자 권한 실행이 취소되었습니다.")
 
@@ -442,15 +448,15 @@ class App(QObject):
         self.window.flash_input(idx)
         inp = config.resolve_input(self.cfg, self.cfg["active"], idx)
         name = config.INPUT_NAMES[idx]
-        if not inp:
+        act = (inp or {}).get("action") or {}
+        if act.get("type", "none") == "none":
             log.info("%s: 설정 없음", name)
             return
         repeat = self._accel_repeat(idx)
-        log.info("%s (%s) -> %s %s%s", name, inp.get("label", ""), inp["action"].get("type"),
-                 inp["action"].get("value"), f" x{repeat}" if repeat > 1 else "")
+        log.info("%s (%s) -> %s %s%s", name, inp.get("label", ""), act["type"],
+                 act.get("value"), f" x{repeat}" if repeat > 1 else "")
         for _ in range(repeat):
-            actions.execute(inp.get("action"), idx)
-        act = inp.get("action") or {}
+            actions.execute(act, idx)
         if act.get("type") == "media" and act.get("value") in ("vol_up", "vol_down", "mute"):
             # 미디어 키는 Windows가 조금 뒤에 처리한다: 빨리 한 번, 확실하게 한 번 더
             if not self._vol_soon.isActive():
@@ -472,7 +478,19 @@ class App(QObject):
         self.window.raise_()
         self.window.activateWindow()
 
+    def _confirm_interrupt(self) -> bool:
+        """펌웨어나 대기화면 이미지를 보내는 중이면 끝내도 되는지 묻는다."""
+        return not self.device.busy() or QMessageBox.question(
+            self.window, "전송 중", "보드로 전송하는 중입니다. 지금 종료하면 전송이 취소됩니다.\n"
+            "펌웨어 업데이트였다면 기존 펌웨어가 그대로 남습니다.\n\n종료할까요?",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes
+
     def quit(self) -> None:
+        if not self._confirm_interrupt():
+            return
+        self._shutdown()
+
+    def _shutdown(self) -> None:
         self.window.flush_save()  # 자동 저장 대기 중인 변경 사항
         self.hotkeys.stop()
         self.device.stop()
@@ -494,6 +512,11 @@ def setup_logging() -> None:
         root.addHandler(sh)
 
 
+def log_crash(exc_type, exc, tb) -> None:
+    """콘솔 없이 실행하면(pythonw) 처리되지 않은 오류가 사라지므로 로그에 남긴다."""
+    log.error("처리되지 않은 오류", exc_info=(exc_type, exc, tb))
+
+
 def main() -> int:
     if sys.platform == "win32":
         try:
@@ -510,6 +533,7 @@ def main() -> int:
         return 0
 
     setup_logging()
+    sys.excepthook = log_crash
     app = App(qapp)
     log.info("Macropad 앱 시작 (설정: %s)", config.CONFIG_PATH)
     if "--show" in sys.argv:

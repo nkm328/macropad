@@ -1559,7 +1559,8 @@ class IdlePage(QWidget):
         ll.addLayout(field("이미지 / GIF 파일", row))
         ll.addLayout(field("크기 맞춤", self.mode))
         clock_field = field("시계", clock_row)
-        clock_field.addWidget(label("이미지나 GIF 위에 겹쳐 보여 줍니다. 이미지가 없으면 시계만 나옵니다. 바로 저장됩니다.", "muted", True))
+        self.clock_note = label("", "muted", True)
+        clock_field.addWidget(self.clock_note)
         ll.addLayout(clock_field)
         ll.addLayout(field("대기 전환 조건", idle_row))
         ll.addStretch(1)
@@ -1607,7 +1608,14 @@ class IdlePage(QWidget):
 
     # ---- 내부 ----
     def _show_clock(self) -> None:
-        self.clock_pos.setEnabled(self.clock.isChecked())
+        on = self.clock.isChecked()
+        self.clock_pos.setEnabled(on)
+        nothing = not on and not self.path.text().strip()
+        self.clock_note.setText(
+            "시계를 끄고 이미지도 없으면 보여 줄 것이 없어 대기화면으로 바뀌지 않습니다. 이미지를 골라 보드로 전송하세요." if nothing else
+            "이미지나 GIF 위에 겹쳐 보여 줍니다. 이미지가 없으면 시계만 나옵니다. 바로 저장됩니다." if on else
+            "시계 없이 이미지만 보여 줍니다. 바로 저장됩니다.")
+        set_prop(self.clock_note, "state", "err" if nothing else "")
         self.preview.set_clock(self.clock.isChecked(), self.clock_pos.currentData())
 
     def _reset(self) -> None:
@@ -1634,7 +1642,7 @@ class IdlePage(QWidget):
         if self._movie:
             self._movie.stop()
         self.preview.setMovie(None)
-        self.preview.set_clock(True, "center")
+        self._show_clock()
         self.info.setVisible(False)
         set_prop(self.result, "state", "info")
         self.result.setText("초기화했습니다.")
@@ -1653,6 +1661,7 @@ class IdlePage(QWidget):
         p = self.path.text().strip().strip('"')
         self.gif = None
         if not p:
+            self._show_clock()
             return
         try:
             self.gif, info = media.convert(p, self.mode.currentData())
@@ -1667,6 +1676,7 @@ class IdlePage(QWidget):
             self.path.blockSignals(True)
             self.path.setText(stored)
             self.path.blockSignals(False)
+        self._show_clock()
         self.idle["media"] = stored
         self.idle["mode"] = self.mode.currentData()
         self.settings_changed.emit()

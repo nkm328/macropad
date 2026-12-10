@@ -38,13 +38,13 @@ def convert(path: str | Path, mode: str = "fit") -> tuple[bytes, dict]:
 
     반환: (GIF 바이트, 정보 dict: frames, bytes, colors, skipped)
     """
-    src = Image.open(path)
     frames, durations = [], []
-    for fr in ImageSequence.Iterator(src):
-        frames.append(_fit(fr.copy(), mode))
-        durations.append(max(MIN_DURATION, int(fr.info.get("duration", src.info.get("duration", 100)) or 100)))
-        if len(frames) >= MAX_FRAMES:
-            break
+    with Image.open(path) as src:  # 닫지 않으면 원본 파일이 잠겨 지우거나 옮길 수 없다
+        for fr in ImageSequence.Iterator(src):
+            frames.append(_fit(fr.copy(), mode))
+            durations.append(max(MIN_DURATION, int(fr.info.get("duration", src.info.get("duration", 100)) or 100)))
+            if len(frames) >= MAX_FRAMES:
+                break
 
     step, colors = 1, 256
     while True:

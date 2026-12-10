@@ -294,6 +294,10 @@ class Device(QThread):
             time.sleep(1)
 
     def _handle(self, line: str) -> None:
+        # 포트를 막 열었을 때 생긴 잡음이 첫 줄 앞에 붙을 수 있다: "\ufffd\ufffd@HELLO 0.13.0"
+        at = line.find("@")
+        if at > 0 and not any(c.isascii() and c.isprintable() for c in line[:at]):
+            line = line[at:]
         if not line:
             return
         if line.startswith("@EV "):
