@@ -1,6 +1,6 @@
 # Macropad 펌웨어 - RP2040 PCB용
 
-`hardware/pcb_rp2040` PCB용 펌웨어. ESP32 시제품 펌웨어(`firmware/`, 0.8.0)를 옮긴 것이며 `firmware/`는 그대로 둔다.
+`hardware/pcb_rp2040` PCB용 펌웨어. ESP32 시제품 펌웨어(`firmware/`)를 옮긴 것이며 `firmware/`는 그대로 둔다.
 
 상태 (2026-12-05): **빌드만 확인** (RAM 60KB / 256KB, 프로그램 120KB). PCB 주문 전이라 실기 테스트 안 함.
 Raspberry Pi Pico 개발보드가 있으면 빵판 부품(TFT, 엔코더, 스위치)을 아래 핀에 연결해 먼저 확인할 수 있다.
@@ -26,7 +26,7 @@ pio run -e rp2040 -t upload    # 처음 한 번: BOOTSEL 누른 채 USB 연결 �
 | 설정 저장 | Preferences (NVS) | `platform.h`의 같은 이름 클래스가 LittleFS `/prefs/` 파일에 저장 |
 | 파일시스템 | `spiffs` 파티션을 LittleFS로 (약 1.4MB) | 8MB 플래시 중 6MB가 LittleFS |
 | 펌웨어 업데이트 (@OTA) | 앱 영역 2개 번갈아 쓰기 | Arduino-Pico Updater: 이미지를 LittleFS에 받은 뒤 재부팅하면 부트로더가 적용 |
-| @HELLO | `@HELLO 0.8.0` | `@HELLO 0.8.0 rp2040` (앱이 보드 종류를 구분해 업데이트 파일을 검사) |
+| @HELLO | `@HELLO 0.9.0` | `@HELLO 0.9.0 rp2040` (앱이 보드 종류를 구분해 업데이트 파일을 검사) |
 
 ## 핀 (PCB, docs/rp2040-plan.md 2절)
 

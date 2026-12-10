@@ -1,25 +1,51 @@
 # Macropad
 
-TFT 디스플레이, 로터리 엔코더 2개, 키 6개로 구성된 매크로 패드. PC 앱과 USB로 연결해 사용한다 (BLE 키보드도 지원).
+TFT 디스플레이, 로터리 엔코더 2개, 키 6개로 구성된 매크로 패드와 Windows용 PC 앱.
 
-- MCU: ESP32 DevKitC 38핀 (ESP-WROOM-32D)
-- 디스플레이: 1.8" ST7735 SPI TFT 128x160
-- 입력: 키 6개 + KY-040 로터리 엔코더 2개 (왼쪽: 매크로, 오른쪽: 프로필 전환)
-- PC 연결: USB 시리얼(PC 앱) 또는 BLE HID, 전원은 USB 5V
-- PC 앱(트레이): 완성품 모양 그래픽으로 키 설정, 프로필 탭, 대기화면(GIF), USB 펌웨어 업데이트
+![키 설정 화면](docs/images/app-keys.png)
+
+## 구성
+
+- MCU: ESP32 DevKitC 38핀 (시제품) / RP2040 (PCB 설계와 펌웨어 빌드까지, 실물 미확인)
+- 디스플레이: 1.8" ST7735 SPI TFT 128x160 (가로로 사용)
+- 입력: 키 6개 + 로터리 엔코더 2개 (왼쪽: 동작 지정 가능, 오른쪽: 프로필 전환)
+- PC 연결: USB (ESP32는 BLE 키보드도 지원)
+
+## 기능
+
+- 키마다 단축키, 텍스트 입력, 프로그램/파일/URL 실행, 미디어 키, 매크로 지정
+- 매크로: 여러 단계를 한 번 / 정한 횟수 / 누르고 있는 동안 / 토글 방식으로 실행
+- 프로필 최대 16개, 오른쪽 엔코더로 전환
+- TFT에 키 이름이나 직접 고른 아이콘, 시계, 현재 프로필 표시
+- 볼륨을 조절하면 TFT에 PC 볼륨을 잠깐 표시 (막대/다이얼), 프로필 전환 효과
+- 대기화면: 입력이 없으면 이미지/GIF 재생
+- 앱에서 펌웨어 업데이트 (USB)
+
+## 시작하기
+
+Windows와 Python 3.12가 필요하다 (다른 버전은 확인하지 않음).
+
+```sh
+git clone https://github.com/nkm328/macropad.git
+cd macropad
+pip install -r app/requirements.txt
+python -m app --show
+```
+
+보드를 USB로 연결하면 앱이 자동으로 찾는다. 새 보드에 펌웨어를 처음 올리는 방법은 [펌웨어 문서](firmware/README.md), 앱 사용법은 [PC 앱 문서](app/README.md)를 본다.
 
 ## 문서
 
-- [하드웨어 구성 / 배선](docs/hardware.md)
-- [BOM](hardware/BOM.md)
-- [펌웨어](firmware/README.md)
-- [PC 앱](app/README.md) / [앱 설계](docs/app-design.md)
+- 만들기: [배선](docs/hardware.md) / [만능기판](docs/perfboard.md) / [BOM](hardware/BOM.md) / [케이스와 기구 설계](docs/mechanical-design.md)
+- 소프트웨어: [PC 앱](app/README.md) / [앱 설계와 통신 프로토콜](docs/app-design.md) / [ESP32 펌웨어](firmware/README.md) / [RP2040 펌웨어](firmware_rp2040/README.md)
+- PCB: [RP2040 계획](docs/rp2040-plan.md) / [PCB 설계](hardware/pcb_rp2040/README.md)
 - [트러블슈팅](docs/troubleshooting.md)
 
 ## 구조
 
-- `hardware/` KiCad 회로도/PCB, BOM
-- `firmware/` 펌웨어
 - `app/` PC 앱 (Python + PySide6)
-- `pc/` 예전 PC 스크립트 (AutoHotkey, 시리얼 브리지, 앱으로 대체됨)
-- `docs/` 문서, 데이터시트, 메모
+- `firmware/` ESP32 펌웨어, `firmware_rp2040/` RP2040 펌웨어
+- `hardware/` PCB, 3D 프린팅 케이스, BOM
+- `tools/` 펌웨어 묶음과 배선도 생성 스크립트
+- `docs/` 문서
+- `pc/` 예전 PC 스크립트 (앱으로 대체됨)
