@@ -28,6 +28,7 @@ DEFAULT_CONFIG: dict = {
     "idle": {"seconds": 300, "wake_executes": False, "media": ""},
     "active": 0,  # 현재 프로필 번호 (오른쪽 엔코더 / 탭으로 전환)
     "encoder_accel": True,  # 왼쪽 엔코더를 빠르게 돌리면 동작 반복
+    "tft_volume_style": "dial",  # 볼륨 조작 때 TFT에 뜨는 화면: dial(다이얼) / bars(막대)
     "tft_brightness": 100,  # TFT 백라이트 % (RP2040 보드)
     "tft_blank_on_lock": True,  # PC 잠금/모니터 꺼짐/절전 시 TFT 끄기
     "tray_hint_shown": False,  # 창을 처음 닫을 때 "트레이에서 계속 실행" 안내를 보였는지

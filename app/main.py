@@ -15,7 +15,7 @@ from PySide6.QtGui import QAction, QIcon, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
-from . import actions, config, fwbundle, imagestore, keyicon, system
+from . import actions, config, fwbundle, imagestore, keyicon, system, volume
 from .device import Device
 from .hotkeys import HotkeyThread
 from .theme import apply_theme
@@ -104,6 +104,8 @@ class App(QObject):
         st = self.window.settings
         st.accel.setChecked(bool(self.cfg.get("encoder_accel", True)))
         st.accel_changed.connect(self.on_accel_changed)
+        st.volume_style.setCurrentIndex(max(0, st.volume_style.findData(self.cfg.get("tft_volume_style", "dial"))))
+        st.volume_style_changed.connect(self.on_volume_style_changed)
         st.brightness.blockSignals(True)
         st.brightness.setValue(int(self.cfg.get("tft_brightness", 100)))
         st.bright_lb.setText(f"{st.brightness.value()}%")
@@ -142,6 +144,12 @@ class App(QObject):
         self.hotkeys.pressed.connect(lambda i: self.on_input(i, "ble"))
         self.hotkeys.start()
 
+        # 볼륨 조작 뒤 TFT 게이지 갱신 (빠르게 돌려도 읽기가 몰리지 않게 타이머 2개로 모은다)
+        self._vol_soon = QTimer(self, singleShot=True, interval=25)
+        self._vol_final = QTimer(self, singleShot=True, interval=120)
+        self._vol_soon.timeout.connect(self.push_volume)
+        self._vol_final.timeout.connect(self.push_volume)
+
         # TFT 상단 시계 오차 방지용 10분 주기 동기화 (USB 연결 중에만 동작)
         self._time_timer = QTimer(self)
         self._time_timer.setInterval(600_000)
@@ -159,8 +167,10 @@ class App(QObject):
 
     def on_connected(self, port: str) -> None:
         self.set_status(f"USB 연결됨 ({port})", True)
+        self.device.send("@HELLO?")  # 보드가 이미 켜져 있었으면 버전을 묻는다 (펌웨어 0.10.0+)
         self.push_time()
         self._time_timer.start()
+        self.push_volume_style()
         self.push_profile()
         self.push_idle_settings()
 
@@ -196,6 +206,7 @@ class App(QObject):
         if newer:
             log.info("새 펌웨어 %s 있음 (보드 %s) -> 설정 탭에서 업데이트", newer, self.board_version)
         self.push_time()
+        self.push_volume_style()
         self.push_profile()
         self.push_idle_settings()
         self.push_backlight()
@@ -314,12 +325,41 @@ class App(QObject):
     def push_profile(self) -> None:
         """현재 프로필 이름과 키 이름을 보드로 보낸다."""
         a = self.cfg["active"]
-        name = "".join(c if 0x20 <= ord(c) < 0x7F else "?" for c in config.profile(self.cfg, a)["name"])
+        name = config.profile(self.cfg, a)["name"]
+        if not (name.isascii() and name.isprintable()):  # 보드 글꼴에 한글이 없다: ???? 대신 번호로
+            name = f"Profile {a + 1}"
         self.device.send(f"@PROFILE {name}")
         self.device.send(f"@PROFPAGE {a} {len(self.cfg['profiles'])}")
         for i in range(config.INPUT_COUNT):
             self.device.send(f"@LABEL {i} {config.label_for(self.cfg, a, i)}")
+        self.push_volume()
         self.push_icons()
+
+    # ---- TFT 볼륨 화면 (펌웨어 0.10.0+, 모양 선택은 0.11.0+, 이전 펌웨어는 무시) ----
+    def push_volume_style(self, preview: bool = False) -> None:
+        style = 0 if self.cfg.get("tft_volume_style") == "bars" else 1
+        self.device.send(f"@VOLUI {style} {int(preview)}")
+
+    def on_volume_style_changed(self, style: str) -> None:
+        self.cfg["tft_volume_style"] = style
+        config.save(self.cfg)
+        self.push_volume()  # 미리보기가 지금 볼륨으로 나오게
+        self.push_volume_style(preview=True)
+
+    def push_volume(self) -> None:
+        """PC 볼륨과, 왼쪽 엔코더의 어느 조작이 볼륨 동작인지(비트 0/1/2 = 시계/반시계/누르기)를 보낸다."""
+        if not self.device.is_connected():
+            return
+        mask = 0
+        for bit, idx in enumerate((6, 7, 8)):
+            act = (config.resolve_input(self.cfg, self.cfg["active"], idx) or {}).get("action") or {}
+            if act.get("type") == "media" and act.get("value") in ("vol_up", "vol_down", "mute"):
+                mask |= 1 << bit
+        state = volume.get() if mask else None
+        if state is None:
+            self.device.send("@VOL 0 0 0")  # 게이지 대신 동작 이름을 보여 준다
+        else:
+            self.device.send(f"@VOL {state[0]} {int(state[1])} {mask}")
 
     def icons_supported(self) -> bool | None:
         """키 아이콘은 펌웨어 0.9.0부터 (칸 크기 51x48). 버전을 아직 모르면 None."""
@@ -395,15 +435,21 @@ class App(QObject):
                  inp["action"].get("value"), f" x{repeat}" if repeat > 1 else "")
         for _ in range(repeat):
             actions.execute(inp.get("action"), idx)
+        act = inp.get("action") or {}
+        if act.get("type") == "media" and act.get("value") in ("vol_up", "vol_down", "mute"):
+            # 미디어 키는 Windows가 조금 뒤에 처리한다: 빨리 한 번, 확실하게 한 번 더
+            if not self._vol_soon.isActive():
+                self._vol_soon.start()
+            self._vol_final.start()
 
     def _accel_repeat(self, idx: int) -> int:
-        """왼쪽 엔코더를 빠르게 돌리면 반복 횟수를 늘린다 (간격 40ms 미만 x3, 100ms 미만 x2)."""
+        """왼쪽 엔코더를 빠르게 돌리면 반복 횟수를 늘린다 (간격 25ms 미만 x3, 50ms 미만 x2)."""
         if idx not in (6, 7) or not self.cfg.get("encoder_accel", True):
             return 1
         now = time.monotonic()
         dt = now - self._last_turn.get(idx, 0.0)
         self._last_turn[idx] = now
-        return 3 if dt < 0.04 else 2 if dt < 0.10 else 1
+        return 3 if dt < 0.025 else 2 if dt < 0.05 else 1
 
     # ---- 창 / 종료 ----
     def show_window(self) -> None:

@@ -917,6 +917,7 @@ class SettingsPage(QWidget):
     ota_requested = Signal(str)        # 펌웨어 파일 경로 (고급: 직접 선택)
     update_requested = Signal()        # 앱에 들어 있는 최신 펌웨어로 업데이트
     accel_changed = Signal(bool)
+    volume_style_changed = Signal(str)  # dial / bars
     brightness_changed = Signal(int)   # 0~100
     blank_changed = Signal(bool)       # PC 잠금/화면 꺼짐 시 TFT 끄기
     autostart_changed = Signal(bool)
@@ -941,6 +942,14 @@ class SettingsPage(QWidget):
         accel_box.addWidget(self.accel)
         accel_box.addWidget(hint)
         dl.addLayout(accel_box)
+        dl.addWidget(divider())
+        self.volume_style = QComboBox()
+        self.volume_style.addItem("다이얼", "dial")
+        self.volume_style.addItem("막대", "bars")
+        self.volume_style.setToolTip("바꾸면 보드 화면에 잠깐 보여 줍니다 (펌웨어 0.11.0 이상)")
+        self.volume_style.currentIndexChanged.connect(
+            lambda _: self.volume_style_changed.emit(self.volume_style.currentData()))
+        dl.addLayout(field("TFT 볼륨 화면", self.volume_style))
         dl.addWidget(divider())
         self.brightness = QSlider(Qt.Horizontal)
         self.brightness.setRange(10, 100)
