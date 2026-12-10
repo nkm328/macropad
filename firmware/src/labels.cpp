@@ -13,6 +13,14 @@ bool dirty[LABEL_COUNT] = {};   // 아직 플래시에 저장하지 않은 이�
 uint32_t dirtyMs = 0;
 constexpr uint32_t SAVE_DELAY_MS = 3000;  // 프로필을 넘기는 동안에는 저장을 미룬다 (화면 끊김, 플래시 마모 방지)
 
+// 앱 없이 켜졌을 때도 마지막 모양이 나오도록 이름과 함께 저장한다
+struct Look {
+  uint16_t accent;
+  uint8_t glyph[KEY_COUNT];
+};
+Look look;
+bool lookDirty = false;
+
 const char *defaultLabel(uint8_t i) {
   if (i < KEY_COUNT) return KEYMAP[i].label;
   if (i == LABEL_ENC_CW) return ENC_CW.label;
@@ -26,6 +34,9 @@ void key(uint8_t i, char *out) { snprintf(out, 4, "l%u", i); }
 
 void labelsBegin() {
   prefs.begin("labels", false);
+  look.accent = 0x061C;  // #00C2E0
+  memset(look.glyph, GLYPH_NONE, sizeof(look.glyph));
+  if (prefs.getBytesLength("look") == sizeof(look)) prefs.getBytes("look", &look, sizeof(look));
   for (uint8_t i = 0; i < LABEL_COUNT; i++) {
     char k[4];
     key(i, k);
@@ -53,7 +64,31 @@ bool labelSet(uint8_t i, const char *text) {
   return true;
 }
 
+uint8_t keyGlyphGet(uint8_t key) { return key < KEY_COUNT ? look.glyph[key] : GLYPH_NONE; }
+
+bool keyGlyphSet(uint8_t key, uint8_t id) {
+  if (key >= KEY_COUNT || look.glyph[key] == id) return false;
+  look.glyph[key] = id;
+  lookDirty = true;
+  dirtyMs = millis();
+  return true;
+}
+
+uint16_t accentGet() { return look.accent; }
+
+void accentSet(uint16_t color) {
+  if (color == look.accent) return;
+  look.accent = color;
+  lookDirty = true;
+  dirtyMs = millis();
+}
+
 void labelsTick() {
+  if (lookDirty && millis() - dirtyMs >= SAVE_DELAY_MS) {
+    prefs.putBytes("look", &look, sizeof(look));
+    lookDirty = false;
+    return;
+  }
   for (uint8_t i = 0; i < LABEL_COUNT; i++) {
     if (!dirty[i]) continue;
     if (millis() - dirtyMs < SAVE_DELAY_MS) return;

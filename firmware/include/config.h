@@ -29,7 +29,7 @@ constexpr bool ENC_REVERSE = true;
 
 constexpr uint32_t DEBOUNCE_MS = 20;
 
-#define FW_VERSION "0.12.0"
+#define FW_VERSION "0.13.0"
 
 #define BLE_DEVICE_NAME "Macropad"
 #define BLE_MANUFACTURER "nkm328"

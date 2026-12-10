@@ -76,6 +76,8 @@ static void sayHello() {
 //   @LABEL <번호> <이름>   키 이름
 //   @PROFILE <이름>        TFT 상단 프로필 이름
 //   @VOL <0~100> <음소거> <비트>  PC 볼륨. 비트 0/1/2 = 왼쪽 엔코더 시계/반시계/누르기가 볼륨 동작
+//   @ACCENT <RRGGBB>       프로필 강조색
+//   @GLYPH <키> <번호>     키의 기본 아이콘 (-1 = 없음)
 //   @VOLUI <0|1> [미리보기]  볼륨 화면 모양 (0 = 막대, 1 = 다이얼)
 //   @OTA <크기> <md5>      펌웨어 업데이트 (ota.cpp, 성공 시 재부팅)
 //   @FILE / @CFG / @IDLE   대기화면 (idle.cpp)
@@ -107,13 +109,26 @@ static void handleHostLine(char *line) {
   } else if (strncmp(line, "@VOL ", 5) == 0) {
     unsigned pct = 0, mute = 0, mask = 0;
     if (sscanf(line + 5, "%u %u %u", &pct, &mute, &mask) == 3) uiSetVolume(min(pct, 100u), mute != 0, mask);
+  } else if (strncmp(line, "@ACCENT ", 8) == 0) {
+    char *end;
+    unsigned long rgb = strtoul(line + 8, &end, 16);
+    if (end != line + 8) {
+      uint16_t c = (uint16_t)((rgb >> 8 & 0xF800) | (rgb >> 5 & 0x07E0) | (rgb >> 3 & 0x001F));
+      accentSet(c);
+      uiSetAccent(c);
+    }
+  } else if (strncmp(line, "@GLYPH ", 7) == 0) {
+    int key = -1, id = -1;
+    if (sscanf(line + 7, "%d %d", &key, &id) == 2 && key >= 0 && key < KEY_COUNT) {
+      if (keyGlyphSet(key, id < 0 || id > 254 ? GLYPH_NONE : (uint8_t)id)) uiRedrawKey(key);
+    }
   } else if (strncmp(line, "@VOLUI ", 7) == 0) {
     unsigned style = 1, preview = 0;
     if (sscanf(line + 7, "%u %u", &style, &preview) >= 1) uiSetVolumeStyle(style, preview != 0);
   } else if (strncmp(line, "@TIME ", 6) == 0) {
-    unsigned hh = 0, mm = 0, ss = 0;
-    if (sscanf(line + 6, "%u:%u:%u", &hh, &mm, &ss) == 3) {
-      uiSetTime((uint8_t)hh, (uint8_t)mm, (uint8_t)ss);
+    unsigned hh = 0, mm = 0, ss = 0, y = 0, mo = 0, d = 0, w = 0;
+    if (sscanf(line + 6, "%u:%u:%u %u-%u-%u %u", &hh, &mm, &ss, &y, &mo, &d, &w) >= 3) {
+      uiSetTime((uint8_t)hh, (uint8_t)mm, (uint8_t)ss, (uint16_t)y, (uint8_t)mo, (uint8_t)d, (uint8_t)w);
     }
   }
 }
@@ -141,6 +156,7 @@ void setup() {
 
   labelsBegin();
   uiBegin();
+  uiSetAccent(accentGet());
   inputBegin();
   idleBegin();
   iconsBegin();

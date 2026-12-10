@@ -26,6 +26,7 @@ uint32_t idleSeconds = 300;
 bool wakeExecutes = false;
 uint32_t lastInputMs = 0;
 uint32_t nextFrameMs = 0;
+bool stillImage = false;     // 한 장짜리 이미지라 다시 그릴 필요가 없음
 int16_t offX = 0, offY = 0;  // GIF가 화면보다 작으면 가운데 정렬
 
 // ---- AnimatedGIF 파일 콜백 (LittleFS) ----
@@ -83,15 +84,19 @@ void gifDrawCb(GIFDRAW *d) {
 // ---- 대기 진입/해제 ----
 void enter() {
   if (active) return;
-  if (!fsOk || !LittleFS.exists(GIF_PATH)) return;  // 이미지가 없으면 대기화면 없음
-  if (!gif.open(GIF_PATH, gifOpenCb, gifCloseCb, gifReadCb, gifSeekCb, gifDrawCb)) {
-    Serial.println("idle: gif open failed");
-    return;
+  if (fsOk && LittleFS.exists(GIF_PATH)) {
+    if (gif.open(GIF_PATH, gifOpenCb, gifCloseCb, gifReadCb, gifSeekCb, gifDrawCb)) {
+      gifOpen = true;
+      offX = (SCREEN_W - gif.getCanvasWidth()) / 2;
+      offY = (SCREEN_H - gif.getCanvasHeight()) / 2;
+    } else {
+      Serial.println("idle: gif open failed");
+    }
   }
-  gifOpen = true;
-  offX = (SCREEN_W - gif.getCanvasWidth()) / 2;
-  offY = (SCREEN_H - gif.getCanvasHeight()) / 2;
+  if (!gifOpen && !uiIdleCanClock()) return;  // 보여 줄 이미지도 시계도 없음
+  stillImage = false;
   active = true;
+  uiIdleImage(gifOpen);
   uiSuspend(true);
   nextFrameMs = millis();
   Serial.println("@IDLE 1");
@@ -182,6 +187,7 @@ void idleBegin() {
   idleSeconds = prefs.getUInt("sec", 300);
   if (idleSeconds > 0 && idleSeconds < IDLE_MIN_SECONDS) idleSeconds = IDLE_MIN_SECONDS;
   wakeExecutes = prefs.getBool("wake", false);
+  uiIdleClock(prefs.getBool("clock", true), prefs.getUChar("clockpos", 1));
   lastInputMs = millis();
 }
 
@@ -200,10 +206,16 @@ void idleTick() {
     if (idleSeconds && now - lastInputMs >= idleSeconds * 1000UL) enter();
     return;
   }
-  if ((int32_t)(now - nextFrameMs) < 0) return;
+  if (uiIdleTick()) return;  // 이전 프레임을 보내는 중
+  if (!gifOpen || stillImage || (int32_t)(now - nextFrameMs) < 0) return;
+  static int frames = 0;
   int delayMs = 0;
   int r = gif.playFrame(false, &delayMs);
+  uiIdleFrameDone();
+  frames++;
   if (r == 0) {
+    stillImage = frames == 1;
+    frames = 0;
     gif.reset();  // 마지막 프레임 -> 처음부터 반복
   } else if (r < 0) {
     Serial.println("idle: gif decode error");
@@ -231,6 +243,15 @@ bool idleHandleCommand(const char *line) {
     prefs.putBool("wake", wakeExecutes);
     return true;
   }
+  if (strncmp(line, "@CFG clock ", 11) == 0) {
+    unsigned on = 1, pos = 1;
+    if (sscanf(line + 11, "%u %u", &on, &pos) >= 1) {
+      prefs.putBool("clock", on != 0);
+      prefs.putUChar("clockpos", (uint8_t)pos);
+      uiIdleClock(on != 0, (uint8_t)pos);
+    }
+    return true;
+  }
   if (strcmp(line, "@IDLE clear") == 0) {  // 앱 [초기화]: 저장된 대기화면 이미지 삭제
     leave();
     if (fsOk) {
@@ -241,11 +262,8 @@ bool idleHandleCommand(const char *line) {
     return true;
   }
   if (strcmp(line, "@IDLE now") == 0) {
-    if (fsOk && LittleFS.exists(GIF_PATH)) {
-      enter();
-    } else {
-      Serial.println("@IDLE ERR no image");
-    }
+    enter();
+    if (!active) Serial.println("@IDLE ERR nothing to show");
     return true;
   }
   return false;

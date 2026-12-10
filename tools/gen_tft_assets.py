@@ -1,6 +1,9 @@
-"""TFT 볼륨 화면에 쓰는 그림을 만들어 firmware/src/assets.h에 넣는다.
+"""TFT 화면에 쓰는 그림을 만들어 firmware/src/assets.h에 넣는다.
 
-    python tools/gen_tft_assets.py     # numpy, Pillow 필요. 펌웨어를 한 번 빌드해 TFT_eSPI가 있어야 함
+    python tools/gen_tft_assets.py     # numpy, Pillow, PySide6 필요. 펌웨어를 한 번 빌드해 TFT_eSPI가 있어야 함
+
+- 키 아이콘(24x24, 4비트 투명도): app/glyphs.py의 ICONS 순서 = @GLYPH 번호
+- 글꼴(8비트 투명도): 키 이름, 대기화면 시계와 날짜
 
 - 다이얼(80x80 원형, RGB565): 어두운 바탕, 손잡이, 꺼진 점. 그라데이션 줄무늬가 보이지 않게 디더링한다.
 - 투명도 그림(8비트): 다이얼 바깥 모양, 링 불빛, 켜진 점, 숫자와 글자. 펌웨어가 색과 밝기를 정해 겹쳐 그린다.
@@ -9,13 +12,21 @@
 
 from __future__ import annotations
 
+import os
 import re
+import sys
 from pathlib import Path
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageFilter
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+from PySide6.QtGui import QGuiApplication, QImage  # noqa: E402
+
+from app import glyphs  # noqa: E402
+
 FONTS = ROOT / "firmware/.pio/libdeps/esp32dev/TFT_eSPI/Fonts/GFXFF"
 OUT = ROOT / "firmware/src/assets.h"
 
@@ -61,6 +72,36 @@ def trim(a: np.ndarray, cols_only: bool = False) -> np.ndarray:
     return a[:, xs[0]:xs[-1] + 1] if cols_only else a[ys[0]:ys[-1] + 1, xs[0]:xs[-1] + 1]
 
 
+def glyph_cell(font, ch: str, scale: float) -> tuple[np.ndarray, int, float]:
+    """글자 하나: (투명도 그림, 펜 위치에서 왼쪽 끝까지, 다음 글자까지의 거리). 확대해도 계단이 지지 않게 다듬는다."""
+    bits, glyph_table = font
+    off, w, h, adv, dx, dy = glyph_table[ord(ch) - 0x20]
+    if not w:
+        return np.zeros((round(60 * scale), 1), np.float32), 0, adv * scale
+    big = np.zeros((60, w + 12), np.float32)
+    for i in range(w * h):
+        if bits[off + i // 8] & (0x80 >> (i % 8)):
+            big[45 + dy + i // w, 6 + i % w] = 1
+    k = 4
+    im = Image.fromarray((big * 255).astype(np.uint8)).resize((big.shape[1] * k, 60 * k), Image.BICUBIC)
+    im = im.filter(ImageFilter.GaussianBlur(k * 0.55)).point(lambda v: 255 if v > 127 else 0)
+    # 왼쪽 여백 6px(확대 전)이 펜 위치 dx-6에 온다. 정수 위치에 그리도록 소수부를 그림에 반영한다
+    left = (dx - 6) * scale
+    shift = left - np.floor(left)
+    W2, H2 = int(np.ceil(big.shape[1] * scale + 1)), round(60 * scale)
+    im = im.transform((W2 * 4, H2 * 4), Image.AFFINE, (k / scale / 4, 0, -shift * k / scale, 0, k / scale / 4, 0), Image.BILINEAR)
+    a = np.asarray(im, np.float32).reshape(H2, 4, W2, 4).mean((1, 3)) / 255
+    xs = np.where(a.max(0) > 0.04)[0]
+    return a[:, xs[0]:xs[-1] + 1], int(np.floor(left)) + int(xs[0]), adv * scale
+
+
+def icon_alpha(name: str) -> np.ndarray:
+    n, k = glyphs.SIZE, 8
+    img = glyphs.pixmap(name, "#FFFFFF", n * k).toImage().convertToFormat(QImage.Format_RGBA8888)
+    a = np.frombuffer(bytes(img.constBits()), np.uint8).reshape(n * k, n * k, 4)[..., 3].astype(np.float32)
+    return a.reshape(n, k, n, k).mean((1, 3)) / 255
+
+
 # ---- 다이얼 ----
 def grid():
     y, x = np.mgrid[0:H * SS, 0:W * SS].astype(np.float32)
@@ -96,7 +137,7 @@ def dial_background() -> np.ndarray:
     put((52, 60, 82), 1 - smooth(0.5, 1.2, np.abs(r - R_DISC + 1.2)))  # 테두리
     put((4, 5, 9), 0.75 * np.exp(-((np.hypot(x, y - 5) - R_KNOB) / 7) ** 2) * (np.hypot(x, y - 5) > R_KNOB - 8))
     # 링이 들어갈 홈 (꺼져 있을 때의 색)
-    put((13, 42, 54), 1 - smooth(0.9, 1.8, np.abs(r - R_RING)))
+    put((34, 39, 52), 1 - smooth(0.9, 1.8, np.abs(r - R_RING)))
     put((3, 4, 8), 1 - smooth(R_KNOB + 0.8, R_KNOB + 1.6, r))
     # 손잡이: 위에서 빛을 받는 옆면
     v = np.clip((y + R_KNOB) / (2 * R_KNOB), 0, 1)
@@ -115,7 +156,7 @@ def dial_background() -> np.ndarray:
         dx, dy = dot_pos(i)
         d = np.hypot(x - dx, y - dy)
         put((3, 5, 9), 0.8 * (1 - smooth(1.3, 2.3, d)))
-        put((26, 70, 82), 1 - smooth(0.5, 1.2, d))
+        put((58, 64, 80), 1 - smooth(0.5, 1.2, d))
     return np.clip(down(img), 0, 255)
 
 
@@ -160,7 +201,11 @@ def to565(img: np.ndarray) -> np.ndarray:
 def main() -> None:
     reg, bold = load_font("FreeSans24pt7b"), load_font("FreeSansBold24pt7b")
     lines = ["// tools/gen_tft_assets.py가 만든 파일. 직접 고치지 않는다.", "#pragma once", "#include <Arduino.h>", "",
-             "struct AlphaMap {", "  uint8_t w, h;", "  const uint8_t *a;  // 0~255", "};", ""]
+             "struct AlphaMap {", "  uint8_t w, h;", "  const uint8_t *a;  // 0~255", "};", "",
+             "struct FontGlyph {", "  uint16_t off;    // 데이터 위치", "  uint8_t w;", "  int8_t x;        // 펜 위치에서 왼쪽 끝까지",
+             "  uint16_t adv;    // 다음 글자까지 (1/16px)", "};",
+             "struct AlphaFont {", "  const char *chars;  // 들어 있는 글자", "  const FontGlyph *g;", "  const uint8_t *a;",
+             "  uint8_t h;", "  uint8_t mid;     // 대문자의 세로 가운데", "};", ""]
     size = 0
 
     def emit(ctype: str, name: str, vals, fmt: str, per: int) -> None:
@@ -197,6 +242,34 @@ def main() -> None:
         refs = [alpha(f"{name}{i}", c[rows[0]:rows[-1] + 1]) for i, c in enumerate(cells)]
         lines.append(f"constexpr AlphaMap {name}[11] = {{{', '.join(refs)}}};")
 
+    ascii_ = "".join(map(chr, range(0x20, 0x7F)))
+    for name, font, scale, chars in (("FONT_KEY", bold, 0.28, ascii_), ("FONT_CLOCK", bold, 1.06, "0123456789:"),
+                                     ("FONT_DATE", reg, 0.36, " 0123456789.SUNMOTEWDHFRIA")):
+        cells = [glyph_cell(font, c, scale) for c in chars]
+        ink = np.max([c[0].max(1) for c in cells], 0)
+        rows = np.where(ink > 0.04)[0]
+        top, bottom = rows[0], rows[-1] + 1
+        data, table = [], []
+        for a, x, adv in cells:
+            table.append("{%d,%d,%d,%d}" % (len(data), a.shape[1], x, round(adv * 16)))
+            data += np.clip(np.round(a[top:bottom] * 255), 0, 255).astype(int).ravel().tolist()
+        emit("uint8_t", f"{name}_A", data, "%d", 40)
+        size += len(data) + 6 * len(table)
+        lines.append(f"const FontGlyph {name}_G[] PROGMEM = {{{', '.join(table)}}};")
+        text = chars.replace("\\", "\\\\").replace('"', '\\"')
+        lines.append(f'constexpr AlphaFont {name} = {{"{text}", {name}_G, {name}_A, {bottom - top}, '
+                     f"{round((45 - 17) * scale) - top}}};")
+
+    n = glyphs.SIZE
+    packed = []
+    for name, _ in glyphs.ICONS:
+        v = np.clip(np.round(icon_alpha(name) * 15), 0, 15).astype(int).ravel()
+        packed += (v[0::2] << 4 | v[1::2]).tolist()
+    emit("uint8_t", "GLYPH_A", packed, "%d", 40)
+    size += len(packed)
+    lines += [f"constexpr uint8_t GLYPH_SIZE = {n}, GLYPH_COUNT = {len(glyphs.ICONS)};",
+              f"constexpr uint16_t GLYPH_BYTES = {n * n // 2};"]
+
     lines += ["", f"constexpr int16_t DIAL_D = {W}, DIAL_C = {CX:.0f};",
               f"constexpr int16_t DIAL_RING_X = {x0}, DIAL_RING_Y = {y0};",
               f"constexpr uint8_t DIAL_DOTS = {DOTS};",
@@ -207,4 +280,5 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    app = QGuiApplication([])
     main()
