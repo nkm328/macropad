@@ -787,6 +787,27 @@ QLabel#iconPreview {
     border: 1px solid #2A2E38;
     border-radius: 8px;
 }
+QToolButton#iconChoice {
+    background-color: #181B20;
+    border: 1px solid #262930;
+    border-radius: 6px;
+}
+QToolButton#iconChoice:hover { background-color: #23272F; border-color: #3F4552; }
+QToolButton#iconChoice:focus { border-color: #22D3EE; }
+QToolButton#iconChoice[current="true"] { background-color: rgba(0, 194, 224, 0.16); border-color: #22D3EE; }
+
+QToolButton#profileColorBtn {
+    background-color: transparent;
+    color: #9CA3AF;
+    border: 1px solid #3F4552;
+    border-radius: 6px;
+    font-size: 12px;
+    min-height: 26px;
+    max-height: 26px;
+    padding: 0px 10px 0px 8px;
+}
+QToolButton#profileColorBtn:hover { background-color: #1D2026; color: #F2F4F7; }
+
 QPushButton#swatch {
     min-width: 26px; max-width: 26px; min-height: 26px; max-height: 26px;
     border: 1px solid #3F4552;

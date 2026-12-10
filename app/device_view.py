@@ -18,7 +18,7 @@ from PySide6.QtGui import (QBrush, QColor, QFont, QFontMetricsF, QLinearGradient
                            QPen, QPixmap, QPolygonF, QRadialGradient)
 from PySide6.QtWidgets import QSizePolicy, QToolTip, QWidget
 
-from . import config
+from . import config, glyphs
 
 LAYOUT_PATH = Path(__file__).with_name("device_layout.json")
 
@@ -80,7 +80,9 @@ class DeviceView(QWidget):
         self.screen_conn = "USB"
         self.screen_action = "Ready"
         self.screen_prof_page = (0, 1)  # (active, total)
-        self.icons: list = [None] * 6  # TFT 칸 사용자 지정 아이콘 (QImage)
+        self.icons: list = [None] * 6  # TFT 칸 사용자 지정 이미지 (QImage)
+        self.glyphs: list = [None] * 6  # 기본 아이콘 이름 (glyphs.ICONS)
+        self.accent = glyphs.visible(None)  # 프로필 강조색
 
         # 초경량 애니메이션 상태 (float 리스트 + 유휴 시 자동 정지 단일 타이머)
         enc_max = max((max(e["inputs"].values()) for e in self.layout_["encoders"]), default=0)
@@ -220,6 +222,12 @@ class DeviceView(QWidget):
 
     def set_icons(self, icons: list) -> None:
         self.icons = list(icons) + [None] * (6 - len(icons))
+        self.update()
+
+    def set_look(self, icons: list, accent: QColor) -> None:
+        """기본 아이콘 이름 6개와 프로필 강조색."""
+        self.glyphs = list(icons)
+        self.accent = QColor(accent)
         self.update()
 
     def set_icon(self, i: int, img) -> None:
@@ -756,7 +764,7 @@ class DeviceView(QWidget):
 
         # 상단 상태바: 시안 도트 + 프로필명 + HH:MM 시계 + USB/BLE 배지 + 1px 구분선
         p.setPen(Qt.NoPen)
-        p.setBrush(C_ACCENT)
+        p.setBrush(self.accent)
         p.drawEllipse(QPointF(view.x() + 5 * k, view.y() + 8 * k), 2 * k, 2 * k)
         p.setFont(QFont("Segoe UI", max(5, int(8.5 * k)), QFont.DemiBold))
         p.setPen(C_TEXT)
@@ -768,7 +776,7 @@ class DeviceView(QWidget):
         if self.screen_conn == "BLE":
             pill_bg, pill_fg = QColor("#0B2E1E"), QColor("#4ADE80")
         elif self.screen_conn == "USB":
-            pill_bg, pill_fg = QColor("#072430"), QColor("#22D3EE")
+            pill_bg, pill_fg = _mix(QColor(0, 0, 0), self.accent, 0.3), self.accent
         else:
             pill_bg, pill_fg = QColor("#1D2026"), QColor("#666D7A")
         p.setPen(Qt.NoPen)
@@ -780,11 +788,6 @@ class DeviceView(QWidget):
         p.setPen(QPen(QColor("#282C34"), max(0.8, 1.0 * k)))
         p.drawLine(QPointF(view.x(), view.y() + 16 * k), QPointF(view.right(), view.y() + 16 * k))
 
-        small_f = QFont("Segoe UI", max(5, int(8.5 * k)))
-        big_f = QFont("Segoe UI")  # 펌웨어: 칸에 들어가면 굵은 큰 글꼴, 길면 작은 글꼴
-        big_f.setPixelSize(max(8, int(13 * k)))
-        big_f.setWeight(QFont.Bold)
-        big_fm = QFontMetricsF(big_f)
         for i in range(6):
             cell = R(2 + (i % 3) * 53, 19 + (i // 3) * 50, 51, 48)  # 펌웨어 ui.cpp와 같은 배치
             icon = self.icons[i] if i < len(self.icons) else None
@@ -807,13 +810,8 @@ class DeviceView(QWidget):
                     p.setPen(QPen(C_SEL, 1.4 + 0.6 * fl_e))
                     p.drawRoundedRect(r, 4 * k, 4 * k)
                 continue
-            p.setPen(QPen(C_SEL, 1.3) if i == self.current else QPen(QColor("#282C34"), max(0.7, 0.8 * k)))
-            p.setBrush(_mix(QColor("#16191F"), C_ACCENT, fl_e) if fl_e > 0.0 else QColor("#16191F"))
-            p.drawRoundedRect(cell, 4 * k, 4 * k)
-            p.setPen(_mix(C_TEXT, C_ON_ACCENT, fl_e) if fl_e > 0.0 else C_TEXT)
-            fits = big_fm.horizontalAdvance(self.labels[i]) <= cell.width() - 4 * k
-            p.setFont(big_f if fits else small_f)
-            p.drawText(cell, Qt.AlignCenter, self.labels[i])
+            glyphs.paint_cell(p, cell, k, self.labels[i], self.glyphs[i], self.accent, fl_e,
+                              QPen(C_SEL, 1.3) if i == self.current else None)
 
         # 하단: 프로필 페이지 도트 (프로필이 2개 이상일 때)
         active_p, total_p = self.screen_prof_page
@@ -827,7 +825,7 @@ class DeviceView(QWidget):
             p.setPen(Qt.NoPen)
             for di in range(cnt):
                 is_cur = first + di == active_p
-                p.setBrush(C_ACCENT if is_cur else QColor("#363B46"))
+                p.setBrush(self.accent if is_cur else QColor("#363B46"))
                 rad_d = (2.0 if is_cur else 1.2) * k
                 p.drawEllipse(QPointF(start_x + di * sp, dy_dot), rad_d, rad_d)
 

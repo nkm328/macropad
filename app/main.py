@@ -15,7 +15,7 @@ from PySide6.QtGui import QAction, QIcon, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
-from . import actions, config, fwbundle, imagestore, keyicon, system, volume
+from . import actions, config, fwbundle, glyphs, imagestore, keyicon, system, volume
 from .device import Device
 from .hotkeys import HotkeyThread
 from .theme import apply_theme
@@ -104,6 +104,8 @@ class App(QObject):
         st = self.window.settings
         st.accel.setChecked(bool(self.cfg.get("encoder_accel", True)))
         st.accel_changed.connect(self.on_accel_changed)
+        st.glyphs.setChecked(bool(self.cfg.get("tft_glyphs", True)))
+        st.glyphs_changed.connect(self.on_glyphs_changed)
         st.volume_style.setCurrentIndex(max(0, st.volume_style.findData(self.cfg.get("tft_volume_style", "dial"))))
         st.volume_style_changed.connect(self.on_volume_style_changed)
         st.brightness.blockSignals(True)
@@ -163,7 +165,7 @@ class App(QObject):
         self.tray.setIcon(self.icons["on" if on else "off"])
 
     def push_time(self) -> None:
-        self.device.send(f"@TIME {time.strftime('%H:%M:%S')}")
+        self.device.send("@TIME " + time.strftime("%H:%M:%S %Y-%m-%d %w"))  # 날짜와 요일은 대기화면 시계용
 
     def on_connected(self, port: str) -> None:
         self.set_status(f"USB 연결됨 ({port})", True)
@@ -320,7 +322,9 @@ class App(QObject):
     def push_idle_settings(self) -> None:
         idle = self.cfg.get("idle", {})
         self.device.send(f"@CFG idle {int(idle.get('seconds', 300))}")
-        self.device.send(f"@CFG wake {1 if idle.get('wake_executes') else 0}")
+        self.device.send("@CFG wake 0")  # 대기 중 첫 입력은 화면만 깨우고 동작은 실행하지 않는다
+        pos = {"top": 0, "center": 1, "bottom": 2}.get(idle.get("clock_pos"), 1)
+        self.device.send(f"@CFG clock {int(bool(idle.get('clock', True)))} {pos}")
 
     def push_profile(self) -> None:
         """현재 프로필 이름과 키 이름을 보드로 보낸다."""
@@ -330,6 +334,12 @@ class App(QObject):
             name = f"Profile {a + 1}"
         self.device.send(f"@PROFILE {name}")
         self.device.send(f"@PROFPAGE {a} {len(self.cfg['profiles'])}")
+        # 색과 기본 아이콘 (펌웨어 0.13.0+). 전환 효과가 먼저 시작되도록 @PROFPAGE 뒤에 보낸다
+        self.device.send(f"@ACCENT {glyphs.profile_color(config.profile(self.cfg, a)).name()[1:].upper()}")
+        on = bool(self.cfg.get("tft_glyphs", True))
+        for i in range(keyicon.KEY_CELLS):
+            icon = glyphs.resolve(config.resolve_input(self.cfg, a, i), on)
+            self.device.send(f"@GLYPH {i} {glyphs.INDEX[icon] if icon else -1}")
         for i in range(config.INPUT_COUNT):
             self.device.send(f"@LABEL {i} {config.label_for(self.cfg, a, i)}")
         self.push_volume()
@@ -339,6 +349,11 @@ class App(QObject):
     def push_volume_style(self, preview: bool = False) -> None:
         style = 0 if self.cfg.get("tft_volume_style") == "bars" else 1
         self.device.send(f"@VOLUI {style} {int(preview)}")
+
+    def on_glyphs_changed(self, on: bool) -> None:
+        self.cfg["tft_glyphs"] = on
+        self.window.refresh()
+        self.on_config_changed()
 
     def on_volume_style_changed(self, style: str) -> None:
         self.cfg["tft_volume_style"] = style

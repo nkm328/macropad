@@ -7,16 +7,17 @@ import os
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QBuffer, QByteArray, QEvent, QIODevice, QRegularExpression, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QKeyEvent, QMovie, QPainter, QPixmap, QRegularExpressionValidator
+from PySide6.QtCore import QBuffer, QByteArray, QEvent, QIODevice, QPointF, QRectF, QRegularExpression, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import (QColor, QFont, QFontMetricsF, QIcon, QKeyEvent, QMovie, QPainter, QPainterPath, QPen,
+                           QPixmap, QRegularExpressionValidator)
 from PySide6.QtSvg import QSvgRenderer
-from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QColorDialog, QComboBox, QFileDialog, QMenu,
+from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QColorDialog, QComboBox, QDialog, QFileDialog, QMenu,
                                QFrame, QGridLayout, QHBoxLayout, QScrollArea, QSlider,
                                QInputDialog, QLabel, QLineEdit, QMessageBox, QPlainTextEdit,
                                QPushButton, QStackedWidget, QTabBar, QToolButton,
                                QProgressBar, QSizePolicy, QSpinBox, QVBoxLayout, QWidget)
 
-from . import actions, config, imagestore, keyicon, media
+from . import actions, config, glyphs, imagestore, keyicon, media
 from .device_view import DeviceView
 from .library import LibraryPanel
 from .theme import set_prop
@@ -427,16 +428,107 @@ class ColorButton(QPushButton):
             self.color_changed.emit(self.color)
 
 
+class IconPicker(QDialog):
+    """키 이름 위에 넣을 기본 아이콘 고르기. 고르면 바로 닫힌다."""
+
+    COLS = 9
+
+    def __init__(self, parent: QWidget, current: str, auto_name: str | None, color: QColor) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("아이콘 선택")
+        self.choice: str | None = None
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("검색 (예: 저장, 마이크, mail)")
+        self.search.setClearButtonEnabled(True)
+        self.search.textChanged.connect(self._filter)
+        auto = variant(QPushButton(" 자동으로 고르기" + (f" ({glyphs.KO[auto_name]})" if auto_name else "")), "secondary")
+        if auto_name:
+            auto.setIcon(QIcon(glyphs.pixmap(auto_name, color.name(), 48)))
+        auto.setToolTip("키에 넣은 동작에 맞는 아이콘을 앱이 고릅니다. 동작을 바꾸면 아이콘도 바뀝니다.")
+        auto.clicked.connect(lambda: self._pick("auto"))
+        top = QHBoxLayout()
+        top.setSpacing(8)
+        top.addWidget(self.search, 1)
+        top.addWidget(auto)
+
+        holder = QWidget()
+        self.grid = QGridLayout(holder)
+        self.grid.setContentsMargins(0, 0, 8, 0)
+        self.grid.setSpacing(6)
+        self.buttons: list[tuple[str, str, QToolButton]] = []
+        for name, ko in glyphs.ICONS:
+            b = QToolButton()
+            b.setObjectName("iconChoice")
+            b.setIcon(QIcon(glyphs.pixmap(name, "#F2F4F7", 72)))
+            b.setIconSize(QSize(24, 24))
+            b.setFixedSize(44, 44)
+            b.setToolTip(ko)
+            b.setAccessibleName(ko)
+            b.setCursor(Qt.PointingHandCursor)
+            b.setProperty("current", name == current)
+            b.clicked.connect(lambda _=False, n=name: self._pick(n))
+            self.buttons.append((name, ko, b))
+        self.empty = label("맞는 아이콘이 없습니다.", "muted")
+        self.empty.setVisible(False)
+        scroll = QScrollArea()
+        scroll.setObjectName("plainScroll")
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        scroll.setWidget(holder)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(20, 18, 14, 18)
+        lay.setSpacing(14)
+        lay.addLayout(top)
+        lay.addWidget(self.empty)
+        lay.addWidget(scroll, 1)
+        self.setFixedSize(44 * self.COLS + 6 * (self.COLS - 1) + 48, 420)
+        self._filter("")
+
+    def _filter(self, text: str) -> None:
+        q = text.strip().lower()
+        shown = 0
+        for name, ko, b in self.buttons:
+            self.grid.removeWidget(b)
+            ok = not q or q in name or q in ko.lower()
+            b.setVisible(ok)
+            if ok:
+                self.grid.addWidget(b, shown // self.COLS, shown % self.COLS)
+                shown += 1
+        self.grid.setRowStretch(len(self.buttons), 1)
+        self.grid.setColumnStretch(self.COLS, 1)
+        self.empty.setVisible(shown == 0)
+
+    def _pick(self, name: str) -> None:
+        self.choice = name
+        self.accept()
+
+
 class DisplayFields(QWidget):
-    """TFT 키 칸 표시: 이미지, 배경색, 글자색/크기/위치, 외곽선. 미리보기는 실제 51x38의 3배."""
+    """TFT 키 칸 표시: 이미지, 배경색, 글자색/크기/위치, 외곽선. 미리보기는 실제 51x48의 2배."""
 
     changed = Signal()
+    glyph_changed = Signal(dict)  # 기본 아이콘 설정 {"on", "name"}
 
     def __init__(self) -> None:
         super().__init__()
         self._label = ""
         self._loading = False
-        self.custom = QCheckBox("사용자 지정 아이콘 사용")
+        self._action: dict = {}
+        self._color = glyphs.visible(None)
+        self._glyphs_on = True  # 설정 탭의 전체 켜기/끄기
+        self._glyph = dict(glyphs.DEFAULT)
+
+        # 기본 아이콘: 이름 위에 그려지는 단색 그림
+        self.glyph_on = QCheckBox("아이콘 표시")
+        self.glyph_on.toggled.connect(self._glyph_toggled)
+        self.glyph_btn = variant(QPushButton("자동"), "secondary")
+        self.glyph_btn.setIconSize(QSize(18, 18))
+        self.glyph_btn.setToolTip("아이콘 바꾸기")
+        self.glyph_btn.clicked.connect(self._pick_glyph)
+        self.glyph_note = label("", "muted", True)
+
+        self.custom = QCheckBox("이미지로 칸 전체 꾸미기")
         self.preview = QLabel()
         self.preview.setObjectName("iconPreview")
         self.preview.setFixedSize(keyicon.CELL_W * 2 + 12, keyicon.CELL_H * 2 + 12)
@@ -503,7 +595,6 @@ class DisplayFields(QWidget):
         top.addWidget(self.preview, 0, Qt.AlignTop)
         side = QVBoxLayout()
         side.setSpacing(4)
-        side.addWidget(self.custom)
         side.addWidget(label(f"실제 {keyicon.CELL_W}×{keyicon.CELL_H}px · 2배 미리보기", "muted"))
         side.addWidget(label("변경하면 바로 저장됩니다.", "muted"))
         side.addWidget(self.warn)
@@ -518,6 +609,16 @@ class DisplayFields(QWidget):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(12)
         lay.addLayout(top)
+        lay.addWidget(divider())
+        glyph_row = QHBoxLayout()
+        glyph_row.setSpacing(8)
+        glyph_row.addWidget(self.glyph_on)
+        glyph_row.addStretch()
+        glyph_row.addWidget(self.glyph_btn)
+        lay.addLayout(glyph_row)
+        lay.addWidget(self.glyph_note)
+        lay.addWidget(divider())
+        lay.addWidget(self.custom)
         lay.addWidget(self.form)
         lay.addStretch()
 
@@ -539,6 +640,52 @@ class DisplayFields(QWidget):
 
     def set_label(self, text: str) -> None:
         self._label = text
+        self._render()
+
+    # ---- 기본 아이콘 ----
+    def set_look(self, color: QColor, enabled: bool) -> None:
+        """프로필 강조색과 전체 켜기/끄기."""
+        self._color, self._glyphs_on = color, enabled
+        self._update_glyph()
+
+    def set_action(self, act: dict | None) -> None:
+        self._action = act or {}
+        self._update_glyph()
+
+    def set_glyph(self, inp: dict | None) -> None:
+        self._glyph = glyphs.setting(inp)
+        self.glyph_on.blockSignals(True)
+        self.glyph_on.setChecked(bool(self._glyph["on"]))
+        self.glyph_on.blockSignals(False)
+        self._update_glyph()
+
+    def glyph_icon(self) -> str | None:
+        return glyphs.resolve({"action": self._action, "glyph": self._glyph}, self._glyphs_on)
+
+    def _glyph_toggled(self, on: bool) -> None:
+        self._glyph["on"] = on
+        self._update_glyph()
+        self.glyph_changed.emit(dict(self._glyph))
+
+    def _pick_glyph(self) -> None:
+        dlg = IconPicker(self.window(), self._glyph["name"], glyphs.auto(self._action), self._color)
+        if dlg.exec() and dlg.choice:
+            self._glyph["name"] = dlg.choice
+            self._update_glyph()
+            self.glyph_changed.emit(dict(self._glyph))
+
+    def _update_glyph(self) -> None:
+        custom = self.custom.isChecked()
+        usable = self._glyphs_on and not custom
+        self.glyph_on.setEnabled(usable)
+        self.glyph_btn.setEnabled(usable and bool(self._glyph["on"]))
+        auto = self._glyph["name"] == "auto"
+        name = glyphs.auto(self._action) if auto else self._glyph["name"]
+        self.glyph_btn.setIcon(QIcon(glyphs.pixmap(name, self._color.name(), 54)) if name else QIcon())
+        self.glyph_btn.setText((" 자동 · " if auto else " ") + (glyphs.KO[name] if name else "없음"))
+        self.glyph_note.setText("이미지로 칸 전체를 꾸미는 동안에는 표시되지 않습니다." if custom else
+                                "설정 탭에서 전체 아이콘이 꺼져 있습니다." if not self._glyphs_on else "")
+        self.glyph_note.setVisible(bool(self.glyph_note.text()))
         self._render()
 
     def set_display(self, d: dict | None) -> None:
@@ -565,17 +712,18 @@ class DisplayFields(QWidget):
     def _changed(self, *_) -> None:
         if self._loading:
             return
-        self.form.setEnabled(self.custom.isChecked())
+        self.form.setVisible(self.custom.isChecked())
         self.size_lb.setText(f"{self.size.value()}px")
-        self._render()
+        self._update_glyph()
         self.changed.emit()
 
     def _render(self) -> None:
         d = self.display()
-        if not d["custom"]:  # 보드 기본 표시를 흉내 (회색 칸 + 흰 글자 16px)
-            d = dict(keyicon.DEFAULT_DISPLAY, custom=True, bg="#202020", font_px=15, outline=False, image="")
-        img = keyicon.render(d, self._label, 2)
-        self.preview.setPixmap(QPixmap.fromImage(img))
+        if d["custom"]:
+            self.preview.setPixmap(QPixmap.fromImage(keyicon.render(d, self._label, 2)))
+        else:
+            self.preview.setPixmap(glyphs.cell_pixmap(self._label, self.glyph_icon(), self._color,
+                                                      keyicon.CELL_W, keyicon.CELL_H))
         msg = ""
         if self.custom.isChecked() and d["show_text"] and not keyicon.label_fits(d, self._label):
             msg = "이름이 칸보다 깁니다. 글자 크기를 줄이세요."
@@ -596,6 +744,7 @@ class ActionEditor(QFrame):
     preview_changed = Signal(int, object)  # 입력 번호, 표시 설정 (적용 전 미리보기)
     display_changed = Signal(int, dict)    # TFT 표시는 [적용] 없이 바로 저장
     label_changed = Signal(int, str)       # 화면 이름도 바로 저장
+    glyph_changed = Signal(int, dict)      # 기본 아이콘 설정
 
     def __init__(self) -> None:
         super().__init__()
@@ -614,6 +763,7 @@ class ActionEditor(QFrame):
         self.label.textChanged.connect(self.disp.set_label)
         self.disp.changed.connect(lambda: self.preview_changed.emit(self.idx, self._preview_input()))
         self.disp.changed.connect(lambda: self.display_changed.emit(self.idx, self.disp.display()))
+        self.disp.glyph_changed.connect(lambda g: self.glyph_changed.emit(self.idx, g))
         self.label.textChanged.connect(lambda: self.preview_changed.emit(self.idx, self._preview_input()))
         self.label.textChanged.connect(lambda t: self.label_changed.emit(self.idx, t.strip()))
 
@@ -690,6 +840,8 @@ class ActionEditor(QFrame):
         self.disp.blockSignals(True)
         self.disp.set_label(self.label.text())
         self.disp.set_display(inp.get("display"))
+        self.disp.set_action(inp.get("action"))
+        self.disp.set_glyph(inp)
         self.disp.blockSignals(False)
         self.main.set_action(inp.get("action"))
 
@@ -703,6 +855,7 @@ class ActionEditor(QFrame):
         cur = {"label": self.label.text().strip(), "action": self.main.action()}
         if self.idx < keyicon.KEY_CELLS:
             cur["display"] = self.disp.display()
+            cur["glyph"] = dict(self.disp._glyph)
         return cur
 
     def _show_state(self, text: str, state: str) -> None:
@@ -716,6 +869,7 @@ class ActionEditor(QFrame):
         if err:
             self._show_state(f"저장 안 됨: {err}", "err")
             return
+        self.disp.set_action(act)  # 자동 아이콘이 동작을 따라가게
         self.action_changed.emit(self.idx, act)
         self._show_state("✓ 자동 저장됨", "ok")
 
@@ -777,6 +931,7 @@ class ProfileTabs(QWidget):
     close_requested = Signal(int)
     reset_requested = Signal(int)  # 프로필을 기본 키 설정으로
     moved = Signal(int, int)       # from, to
+    color_picked = Signal(int, str)  # 프로필 번호, 색 (#RRGGBB)
 
     def __init__(self) -> None:
         super().__init__()
@@ -807,6 +962,18 @@ class ProfileTabs(QWidget):
         self.list_btn.setCursor(Qt.PointingHandCursor)
         self.list_btn.clicked.connect(self._show_list)
         self.list_btn.hide()
+        # 현재 프로필의 강조색
+        self.color_btn = QToolButton()
+        self.color_btn.setObjectName("profileColorBtn")
+        self.color_btn.setText(" 색")
+        self.color_btn.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.color_btn.setIconSize(QSize(14, 14))
+        self.color_btn.setToolTip("TFT에 쓰는 이 프로필의 색")
+        self.color_btn.setCursor(Qt.PointingHandCursor)
+        self.color_btn.clicked.connect(lambda: self._color_menu(
+            self.bar.currentIndex(), self.color_btn.mapToGlobal(self.color_btn.rect().bottomLeft())))
+        self.colors: list[str] = []
+        self.bar.setIconSize(QSize(9, 9))
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(6)
@@ -814,24 +981,51 @@ class ProfileTabs(QWidget):
         lay.addWidget(self.bar, 0)
         lay.addWidget(add)
         lay.addWidget(self.list_btn)
+        lay.addSpacing(6)
+        lay.addWidget(self.color_btn)
         lay.addStretch(1)
 
     LIST_BTN_FROM = 6  # 프로필이 이 개수 이상이면 [▾] 목록 버튼을 보인다
 
-    def set_profiles(self, names: list[str], current: int) -> None:
+    def set_profiles(self, names: list[str], current: int, colors: list[str] | None = None) -> None:
+        self.colors = list(colors or [glyphs.DEFAULT_COLOR] * len(names))
         self.bar.blockSignals(True)
         while self.bar.count():
             self.bar.removeTab(0)
         for n in names:
-            i = self.bar.addTab(n)
+            i = self.bar.addTab(QIcon(glyphs.swatch(self.colors[self.bar.count()], 9)), n)
             self.bar.setTabToolTip(i, f"{n} · 더블클릭: 이름 변경 · 오른쪽 클릭: 메뉴 · 드래그: 순서 변경")
         self.bar.setCurrentIndex(current)
         self.bar.blockSignals(False)
         self.list_btn.setVisible(len(names) >= self.LIST_BTN_FROM)
         self._update_close_btn()
+        self._update_color_btn()
+
+    def _update_color_btn(self) -> None:
+        i = self.bar.currentIndex()
+        if 0 <= i < len(self.colors):
+            self.color_btn.setIcon(QIcon(glyphs.swatch(self.colors[i])))
+
+    def _color_menu(self, i: int, pos) -> None:
+        if not 0 <= i < len(self.colors):
+            return
+        cur = QColor(self.colors[i]).name().upper()
+        menu = QMenu(self)
+        for name, c in glyphs.SWATCHES:
+            menu.addAction(QIcon(glyphs.swatch(c)), name + ("  ✓" if c == cur else ""),
+                           lambda c=c: self.color_picked.emit(i, c))
+        menu.addSeparator()
+        menu.addAction("직접 고르기...", lambda: self._custom_color(i))
+        menu.exec(pos)
+
+    def _custom_color(self, i: int) -> None:
+        c = QColorDialog.getColor(QColor(self.colors[i]), self.window(), "프로필 색")
+        if c.isValid():
+            self.color_picked.emit(i, c.name().upper())
 
     def _current_changed(self, i: int) -> None:
         self._update_close_btn()
+        self._update_color_btn()
         if i >= 0:
             self.activated.emit(i)
 
@@ -867,6 +1061,7 @@ class ProfileTabs(QWidget):
             return
         menu = QMenu(self)
         menu.addAction("이름 변경", lambda: self.rename_requested.emit(i))
+        menu.addAction("색 바꾸기", lambda: self._color_menu(i, self.bar.mapToGlobal(pos)))
         menu.addAction("키 설정 초기화", lambda: self.reset_requested.emit(i))
         menu.addSeparator()
         d = menu.addAction("삭제", lambda: self.close_requested.emit(i))
@@ -885,6 +1080,7 @@ class ProfileTabs(QWidget):
         self.bar.setCurrentIndex(i)
         self.bar.blockSignals(False)
         self._update_close_btn()
+        self._update_color_btn()
 
 
 FIRMWARE_DEFAULT = Path(__file__).resolve().parent.parent / "firmware" / ".pio" / "build" / "esp32dev" / "firmware.bin"
@@ -907,6 +1103,10 @@ PC 앱
 - ESP32 BLE Keyboard (T-vK) — MIT, NimBLE-Arduino — Apache 2.0 (ESP32 시제품)
 - ESP32Encoder — MIT (ESP32 시제품)
 
+아이콘과 글꼴
+- Lucide — ISC (https://lucide.dev)
+- GNU FreeFont — GPL v3 + 글꼴 예외 (TFT 글자)
+
 LGPL 라이브러리는 동적 링크로 사용하며, 소스는 위 주소에서 받을 수 있습니다.
 """
 
@@ -918,6 +1118,7 @@ class SettingsPage(QWidget):
     update_requested = Signal()        # 앱에 들어 있는 최신 펌웨어로 업데이트
     accel_changed = Signal(bool)
     volume_style_changed = Signal(str)  # dial / bars
+    glyphs_changed = Signal(bool)       # 키 아이콘 전체 켜기/끄기
     brightness_changed = Signal(int)   # 0~100
     blank_changed = Signal(bool)       # PC 잠금/화면 꺼짐 시 TFT 끄기
     autostart_changed = Signal(bool)
@@ -942,6 +1143,11 @@ class SettingsPage(QWidget):
         accel_box.addWidget(self.accel)
         accel_box.addWidget(hint)
         dl.addLayout(accel_box)
+        dl.addWidget(divider())
+        self.glyphs = QCheckBox("키 이름 위에 아이콘 표시")
+        self.glyphs.setToolTip("키마다 따로 끄거나 바꾸려면 키 설정 > TFT 표시를 쓰세요 (펌웨어 0.13.0 이상)")
+        self.glyphs.toggled.connect(self.glyphs_changed)
+        dl.addWidget(self.glyphs)
         dl.addWidget(divider())
         self.volume_style = QComboBox()
         self.volume_style.addItem("다이얼", "dial")
@@ -1200,6 +1406,56 @@ class SettingsPage(QWidget):
         self.recovery.setVisible(True)
 
 
+class IdlePreview(QLabel):
+    """대기화면 미리보기: 이미지/GIF 위에 시계를 겹쳐 그린다 (펌웨어 ui.cpp 대기화면과 같은 배치)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.clock = True
+        self.pos = "center"
+        self.accent = glyphs.visible(None)
+        self._timer = QTimer(self, interval=1000)
+        self._timer.timeout.connect(self.update)
+        self._timer.start()
+
+    def set_clock(self, on: bool, pos: str) -> None:
+        self.clock, self.pos = on, pos
+        self._sync_text()
+        self.update()
+
+    def _sync_text(self) -> None:
+        if self.movie() is None:
+            self.setText("" if self.clock else "이미지를 선택하세요")
+
+    def paintEvent(self, e) -> None:
+        super().paintEvent(e)
+        if not self.clock:
+            return
+        now = datetime.now()
+        k = (self.width() - 4) / 160
+        top = {"top": 4, "bottom": 128 - 70 - 2}.get(self.pos, (128 - 70) // 2)
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.translate(2, 2)
+        p.scale(k, k)
+        image = self.movie() is not None
+        wday = ("MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN")[now.weekday()]
+        for text, px, bold, cy, sp in ((f"{now:%H:%M}", 50, True, 21, 1.5), (f"{now.month}.{now:%d}  {wday}", 17, False, 54, 0.5)):
+            f = QFont("Arial")
+            f.setPixelSize(px)
+            f.setBold(bold)
+            f.setLetterSpacing(QFont.AbsoluteSpacing, sp)
+            fm = QFontMetricsF(f)
+            path = QPainterPath()
+            path.addText(QPointF(80 - (fm.horizontalAdvance(text) - sp) / 2, top + cy + fm.capHeight() / 2), f, text)
+            if image:
+                p.strokePath(path, QPen(QColor(0, 0, 0, 170), 4, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+            p.fillPath(path, QColor("#FFFFFF" if bold else "#F2F4F7"))
+        p.fillRect(QRectF(40, top + 65, 80, 3), QColor(0, 0, 0, 170) if image else QColor("#1E222A"))
+        p.fillRect(QRectF(40, top + 65, 80 * now.second / 59, 3), self.accent)
+        p.end()
+
+
 class IdlePage(QWidget):
     """대기화면 탭: 이미지/GIF 선택, 160x128 미리보기, 대기 시간, 보드로 전송."""
 
@@ -1230,7 +1486,7 @@ class IdlePage(QWidget):
         self.mode.currentIndexChanged.connect(self._convert)
         self.path.editingFinished.connect(self._convert)
 
-        self.preview = QLabel("이미지를 선택하세요")
+        self.preview = IdlePreview()
         self.preview.setObjectName("tftPreview")
         self.preview.setFixedSize(324, 260)  # 160x128의 2배 + 테두리
         self.preview.setAlignment(Qt.AlignCenter)
@@ -1259,9 +1515,22 @@ class IdlePage(QWidget):
         idle_row.addWidget(self.minutes)
         idle_row.addWidget(label("동안 입력이 없으면 표시", "secondary"))
         idle_row.addStretch()
-        self.wake = QCheckBox("대기 중 첫 입력도 동작 실행 (끄면 깨우기만 함)")
-        self.wake.setChecked(bool(self.idle.get("wake_executes", False)))
-        self.wake.toggled.connect(self._settings)
+
+        self.clock = QCheckBox("시계와 날짜 표시")
+        self.clock.setChecked(bool(self.idle.get("clock", True)))
+        self.clock_pos = QComboBox()
+        for k, n in (("top", "위"), ("center", "가운데"), ("bottom", "아래")):
+            self.clock_pos.addItem(n, k)
+        self.clock_pos.setCurrentIndex(max(0, self.clock_pos.findData(self.idle.get("clock_pos", "center"))))
+        self.clock_pos.setFixedWidth(110)
+        self.clock.toggled.connect(self._settings)
+        self.clock_pos.currentIndexChanged.connect(self._settings)
+        clock_row = QHBoxLayout()
+        clock_row.setSpacing(8)
+        clock_row.addWidget(self.clock)
+        clock_row.addSpacing(8)
+        clock_row.addWidget(self.clock_pos)
+        clock_row.addStretch()
 
         self.send_btn = variant(QPushButton("보드로 전송"), "primary", 120)
         self.send_btn.clicked.connect(self._send)
@@ -1289,10 +1558,10 @@ class IdlePage(QWidget):
         ll.addWidget(divider())
         ll.addLayout(field("이미지 / GIF 파일", row))
         ll.addLayout(field("크기 맞춤", self.mode))
-        cond = field("대기 전환 조건", idle_row)
-        cond.addSpacing(4)
-        cond.addWidget(self.wake)
-        ll.addLayout(cond)
+        clock_field = field("시계", clock_row)
+        clock_field.addWidget(label("이미지나 GIF 위에 겹쳐 보여 줍니다. 이미지가 없으면 시계만 나옵니다. 바로 저장됩니다.", "muted", True))
+        ll.addLayout(clock_field)
+        ll.addLayout(field("대기 전환 조건", idle_row))
         ll.addStretch(1)
         ll.addWidget(divider())
         btns = QHBoxLayout()
@@ -1322,7 +1591,7 @@ class IdlePage(QWidget):
         bz.addWidget(self.preview)
         rl.addWidget(bezel, 0, Qt.AlignHCenter)
         rl.addWidget(self.info)
-        rl.addWidget(label("변환된 이미지는 보드 플래시에 저장되어 PC 없이도 재생됩니다.", "muted", True))
+        rl.addWidget(label("이미지는 보드에 저장되어 PC 없이도 재생됩니다. 시계는 앱과 한 번 연결된 뒤부터 나옵니다.", "muted", True))
         rl.addStretch()
 
         self.setObjectName("tabPage")
@@ -1332,10 +1601,15 @@ class IdlePage(QWidget):
         lay.addWidget(left, 1)
         lay.addWidget(right)
 
+        self._show_clock()
         if self.path.text():
             self._convert()
 
     # ---- 내부 ----
+    def _show_clock(self) -> None:
+        self.clock_pos.setEnabled(self.clock.isChecked())
+        self.preview.set_clock(self.clock.isChecked(), self.clock_pos.currentData())
+
     def _reset(self) -> None:
         if QMessageBox.question(self, "대기화면 초기화",
                                 "대기화면 설정을 처음 상태로 되돌리고, 보드에 저장된 대기화면 이미지도 지울까요?"
@@ -1343,7 +1617,7 @@ class IdlePage(QWidget):
             return
         self.idle.clear()
         self.idle.update(copy.deepcopy(config.DEFAULT_CONFIG["idle"]))
-        for w in (self.path, self.mode, self.enabled, self.minutes, self.wake):
+        for w in (self.path, self.mode, self.enabled, self.minutes, self.clock, self.clock_pos):
             w.blockSignals(True)
         self.path.setText("")
         self.mode.setCurrentIndex(max(0, self.mode.findData("fit")))
@@ -1351,14 +1625,16 @@ class IdlePage(QWidget):
         self.enabled.setChecked(secs > 0)
         self.minutes.setValue(max(1, min(60, round(secs / 60))))
         self.minutes.setEnabled(secs > 0)
-        self.wake.setChecked(bool(self.idle.get("wake_executes", False)))
-        for w in (self.path, self.mode, self.enabled, self.minutes, self.wake):
+        self.clock.setChecked(True)
+        self.clock_pos.setCurrentIndex(self.clock_pos.findData("center"))
+        self.clock_pos.setEnabled(True)
+        for w in (self.path, self.mode, self.enabled, self.minutes, self.clock, self.clock_pos):
             w.blockSignals(False)
         self.gif = None
         if self._movie:
             self._movie.stop()
         self.preview.setMovie(None)
-        self.preview.setText("이미지를 선택하세요")
+        self.preview.set_clock(True, "center")
         self.info.setVisible(False)
         set_prop(self.result, "state", "info")
         self.result.setText("초기화했습니다.")
@@ -1383,7 +1659,8 @@ class IdlePage(QWidget):
         except Exception as e:  # noqa: BLE001 - 잘못된 파일 등
             self.info.setText(f"변환 실패: {e}")
             self.info.setVisible(True)
-            self.preview.setText("이미지를 선택하세요")
+            self.preview.setMovie(None)
+            self.preview.set_clock(self.clock.isChecked(), self.clock_pos.currentData())
             return
         stored = imagestore.import_image(p)  # 원본을 지우거나 옮겨도 다시 보낼 수 있게 앱 폴더로 복사
         if stored != p:
@@ -1406,7 +1683,9 @@ class IdlePage(QWidget):
 
     def _settings(self) -> None:
         self.idle["seconds"] = self.minutes.value() * 60 if self.enabled.isChecked() else 0
-        self.idle["wake_executes"] = self.wake.isChecked()
+        self.idle["clock"] = self.clock.isChecked()
+        self.idle["clock_pos"] = self.clock_pos.currentData()
+        self._show_clock()
         self.settings_changed.emit()
 
     def _send(self) -> None:
@@ -1531,6 +1810,7 @@ class MainWindow(QWidget):
         self.tabs_bar.close_requested.connect(self._delete_profile)
         self.tabs_bar.reset_requested.connect(self._reset_profile)
         self.tabs_bar.moved.connect(self._move_profile)
+        self.tabs_bar.color_picked.connect(self._set_profile_color)
         profile_bar = QFrame()
         profile_bar.setObjectName("profileBar")
         pl = QHBoxLayout(profile_bar)
@@ -1545,6 +1825,7 @@ class MainWindow(QWidget):
         self.editor.preview_changed.connect(self._preview_icon)
         self.editor.display_changed.connect(self._save_display)
         self.editor.label_changed.connect(self._save_label)
+        self.editor.glyph_changed.connect(self._save_glyph)
         self.editor.action_changed.connect(self._save_action)
         self.editor.reset_requested.connect(self._reset_input)
         self._save_timer = QTimer(self)  # 슬라이더를 끄는 동안 저장/전송이 몰리지 않게
@@ -1610,7 +1891,8 @@ class MainWindow(QWidget):
 
     # ---- 외부에서 호출 ----
     def reload_profiles(self) -> None:
-        self.tabs_bar.set_profiles([p["name"] for p in self.cfg["profiles"]], self.active)
+        self.tabs_bar.set_profiles([p["name"] for p in self.cfg["profiles"]], self.active,
+                                   [glyphs.profile_color(p).name().upper() for p in self.cfg["profiles"]])
         full = len(self.cfg["profiles"]) >= config.MAX_PROFILES
         self.tabs_bar.add_btn.setEnabled(not full)
         self.tabs_bar.add_btn.setToolTip(f"프로필은 최대 {config.MAX_PROFILES}개" if full else "프로필 추가")
@@ -1628,11 +1910,39 @@ class MainWindow(QWidget):
                                  for i in range(config.INPUT_COUNT)])
         self.grid.set_icons([self._icon_image(config.resolve_input(self.cfg, self.active, i))
                              for i in range(keyicon.KEY_CELLS)])
+        self._update_look()
         self.grid.set_screen(
             profile=config.profile(self.cfg, self.active)["name"],
             prof_page=(self.active, len(self.cfg["profiles"])),
         )
         self._load_editor(self.grid.current)
+
+    def _update_look(self) -> None:
+        """기본 아이콘과 프로필 강조색을 미리보기에 반영."""
+        color = glyphs.profile_color(config.profile(self.cfg, self.active))
+        on = bool(self.cfg.get("tft_glyphs", True))
+        self.grid.set_look([glyphs.resolve(config.resolve_input(self.cfg, self.active, i), on)
+                            for i in range(keyicon.KEY_CELLS)], color)
+        self.editor.disp.set_look(color, on)
+        self.idle_page.preview.accent = color
+
+    def _set_profile_color(self, i: int, color: str) -> None:
+        if not 0 <= i < len(self.cfg["profiles"]):
+            return
+        self.cfg["profiles"][i]["color"] = color
+        self.reload_profiles()
+        self._save_timer.stop()
+        self.config_changed.emit()
+
+    def _save_glyph(self, idx: int, g: dict) -> None:
+        if not 0 <= idx < keyicon.KEY_CELLS:
+            return
+        inputs = config.profile(self.cfg, self.active).setdefault("inputs", {})
+        inp = inputs.setdefault(str(idx), {"label": self.editor.label.text().strip(),
+                                           "action": {"type": "none", "value": ""}})
+        inp["glyph"] = dict(g)
+        self._update_look()
+        self._save_timer.start()
 
     def set_status(self, text: str, conn: str = "") -> None:
         dot = '<span style="color:#22C55E">●</span>' if conn else "○"
@@ -1818,6 +2128,7 @@ class MainWindow(QWidget):
         if inp.get("action") == act:
             return
         inp["action"] = copy.deepcopy(act)
+        self._update_look()
         self.grid.set_summaries([action_summary(config.resolve_input(self.cfg, self.active, i))
                                  for i in range(config.INPUT_COUNT)])
         self._save_timer.start()
@@ -1845,6 +2156,8 @@ class MainWindow(QWidget):
         new = copy.deepcopy(data)
         if "display" in old:
             new["display"] = old["display"]
+        if "glyph" in old:  # 켜기/끄기는 유지하고, 아이콘은 새 동작에 맞춰 자동으로
+            new["glyph"] = {"on": glyphs.setting(old)["on"], "name": "auto"}
         prof["inputs"][str(idx)] = new
         self.grid.select(idx)
         self.refresh()

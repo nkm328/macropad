@@ -25,9 +25,10 @@ def _inp(label: str, type_: str, value: str) -> dict:
 
 DEFAULT_CONFIG: dict = {
     "port": "auto",
-    "idle": {"seconds": 300, "wake_executes": False, "media": ""},
+    "idle": {"seconds": 300, "media": "", "clock": True, "clock_pos": "center"},
     "active": 0,  # 현재 프로필 번호 (오른쪽 엔코더 / 탭으로 전환)
     "encoder_accel": True,  # 왼쪽 엔코더를 빠르게 돌리면 동작 반복
+    "tft_glyphs": True,  # 키 이름 위에 기본 아이콘 표시 (키마다 inp["glyph"]로 따로 끄거나 고를 수 있음)
     "tft_volume_style": "dial",  # 볼륨 조작 때 TFT에 뜨는 화면: dial(다이얼) / bars(막대)
     "tft_brightness": 100,  # TFT 백라이트 % (RP2040 보드)
     "tft_blank_on_lock": True,  # PC 잠금/모니터 꺼짐/절전 시 TFT 끄기
@@ -66,7 +67,7 @@ def load() -> dict:
         return cfg
     with CONFIG_PATH.open(encoding="utf-8") as f:
         cfg = json.load(f)
-    # 누락된 최상위 항목은 기본값으로 채움
+    # 누락된 최상위 항목은 기본값으로 채움 (프로필의 "color"는 없으면 기본 강조색)
     for k, v in DEFAULT_CONFIG.items():
         cfg.setdefault(k, copy.deepcopy(v))
     if not cfg["profiles"]:
@@ -78,6 +79,7 @@ def load() -> dict:
             inp.pop("long", None)  # 제거된 길게 누르기 설정
     cfg["active"] = max(0, min(int(cfg.get("active", 0)), len(cfg["profiles"]) - 1))
     idle = cfg.setdefault("idle", {})
+    idle.pop("wake_executes", None)  # 없앤 설정: 대기 중 첫 입력은 항상 화면만 깨운다
     secs = int(idle.get("seconds", 300))
     idle["seconds"] = 0 if secs <= 0 else max(IDLE_MIN_SECONDS, secs)  # 최소 1분 (0 = 끔)
     cfg["macros"] = [m for m in cfg.get("macros") or [] if isinstance(m, dict) and m.get("id")]
