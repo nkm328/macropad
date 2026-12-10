@@ -1,6 +1,6 @@
 {
   "esp32": {
-    "version": "0.13.0",
+    "version": "0.13.1",
     "file": "esp32.bin"
   },
   "rp2040": {

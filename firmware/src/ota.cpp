@@ -3,6 +3,7 @@
 #include <Arduino.h>
 #include <Update.h>
 
+#include "idle.h"
 #include "transfer.h"
 #include "ui.h"
 
@@ -25,7 +26,7 @@ void otaHandleCommand(const char *line) {
     return;
   }
   Update.setMD5(req.md5);
-  uiSuspend(false);  // 대기화면 중이면 복귀해서 진행률을 보여 준다
+  idleNoteInput();  // 대기화면 중이면 끝내고 진행률을 보여 준다 (실패해도 키 화면으로 돌아가게)
   uiShowProgress("Updating...", 0);
   if (!transferReceive("@OTA", req, sink, progress)) {
     Update.abort();

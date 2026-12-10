@@ -72,6 +72,7 @@ static void sayHello() {
 }
 
 // PC 앱에서 오는 줄 처리
+//   @MEM                   남은 메모리 (점검용: 지금 / 최저 / 가장 큰 덩어리)
 //   @HELLO?                버전 묻기 (보드는 켜져 있고 앱만 다시 시작했을 때)
 //   @LABEL <번호> <이름>   키 이름
 //   @PROFILE <이름>        TFT 상단 프로필 이름
@@ -88,6 +89,10 @@ static void handleHostLine(char *line) {
     hostMs = millis();
   }
   if (strcmp(line, "@HELLO?") == 0) return sayHello();
+  if (strcmp(line, "@MEM") == 0) {
+    Serial.printf("@MEM free %u min %u block %u\n", ESP.getFreeHeap(), ESP.getMinFreeHeap(), ESP.getMaxAllocHeap());
+    return;
+  }
   if (idleHandleCommand(line)) return;
   if (iconsHandleCommand(line)) return;
   if (strncmp(line, "@OTA ", 5) == 0) {

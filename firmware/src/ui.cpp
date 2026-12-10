@@ -221,7 +221,11 @@ void drawKeyLabel(const char *text, int16_t cx, int16_t cy, uint16_t color) {
   int16_t over = fontWidth(FONT_KEY, text) - (CELL_W - 4) * 16;
   int16_t n = strlen(text);
   int16_t tighten = over > 0 && n ? min<int16_t>(16, over / n + 1) : 0;
-  eachFontPixel(FONT_KEY, text, cx, cy, tighten, [color](int16_t x, int16_t y, uint8_t a) { blend(x, y, color, a); });
+  // 아주 넓은 이름은 그래도 넘칠 수 있다: 옆 칸에 번지지 않게 칸 안만 그린다
+  const int16_t left = cx - CELL_W / 2 + 1, right = left + CELL_W - 3;
+  eachFontPixel(FONT_KEY, text, cx, cy, tighten, [=](int16_t x, int16_t y, uint8_t a) {
+    if (x >= left && x <= right) blend(x, y, color, a);
+  });
 }
 
 // 기본 아이콘 (24x24, 4비트 투명도). id는 앱 glyphs.py의 순서
@@ -391,6 +395,7 @@ VolumeStyle volStyle = VolumeStyle::Dial;
 Rect push = STAGE;          // 보내는 중인 영역
 int16_t pushRow = STAGE_H;  // 그중 다음에 보낼 줄 (push.h = 다 보냄)
 Rect popup = {0, 0, 0, 0};  // TFT에 떠 있는 팝업 영역 (w = 0이면 없음)
+bool recompose = false;     // 다음 stageTick에서 움직임이 없어도 다시 그린다
 bool stageDirty = true;     // 팝업 밖의 키 화면도 TFT와 다르다 -> 전체를 보내야 한다
 uint32_t lastFrameMs = 0;
 
@@ -596,6 +601,7 @@ void composeFrame() {
     paintKeys();
   }
   fb.resetViewport();
+  recompose = false;
 
   // 팝업이 뜨고 지는 동안에는 그 자리만 보내면 된다 (전체의 1/3 이하라 그만큼 부드럽다)
   Rect now = panel == Panel::Encoder ? popupRect() : Rect{0, 0, 0, 0};
@@ -678,7 +684,7 @@ void stageTick() {
     }
   }
   if (panel == Panel::Encoder && encIsVolume && volStyle == VolumeStyle::Bars && !volMuted) moving = true;  // 물결
-  if (!moving) return;
+  if (!moving && !recompose) return;
   lastFrameMs = now;
   composeFrame();
 }
@@ -712,7 +718,7 @@ bool canAnimate() { return !suspended && !progressActive && g != &tft; }
 void refreshBehindPanel() {
   if (panel != Panel::Encoder) return;
   stageDirty = true;
-  composeFrame();
+  recompose = true;  // 명령이 몰려와도 화면은 다음 stageTick에서 한 번만 그린다
 }
 
 // 키 칸 하나를 바로 갱신
