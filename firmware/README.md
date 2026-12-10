@@ -20,12 +20,12 @@ pio run -e sim               # Wokwi 시뮬레이션용 (ILI9341, BLE 끔)
 | `include/config.h` | 핀 배치(키, 엔코더 2개), 디바운스, 펌웨어 버전, BLE 이름 |
 | `src/main.cpp` | 입력 → `@EV`/`@UP` 전송, PC 명령 처리, BLE 키보드 |
 | `src/input.cpp` | 키 디바운스, 엔코더 2개(PCNT) 읽기 |
-| `src/assets.h` | 볼륨 화면 그림 (`python tools/gen_tft_assets.py`로 생성, 플래시 약 40KB) |
-| `src/icons.cpp` | 키 칸 아이콘 51x48 (`@ICONSET`/`@ICON`, LittleFS 캐시) |
+| `src/assets.h` | 볼륨 화면, 키 아이콘, 글꼴 (`python tools/gen_tft_assets.py`로 생성, 플래시 약 80KB) |
+| `src/icons.cpp` | 이미지로 꾸민 키 칸 51x48 (`@ICONSET`/`@ICON`, LittleFS 캐시) |
 | `src/ui.cpp` | TFT 화면 (가로 160x128): 상태 바, 키 6칸, 프로필 점, 부팅/업데이트 진행 화면. 대기화면 중에는 상태만 기억했다가 복귀 시 다시 그림 |
-| `src/labels.cpp` | 키 이름 (PC 앱이 `@LABEL`로 전송, NVS 저장) |
+| `src/labels.cpp` | 키 이름, 기본 아이콘 번호, 강조색 (`@LABEL`/`@GLYPH`/`@ACCENT`, NVS 저장) |
 | `src/keymap.cpp` | BLE로 보낼 키 (F13~F21). USB 연결 시에는 PC 앱이 동작을 결정 |
-| `src/idle.cpp` | 대기화면: LittleFS `/idle.gif` 재생, `@FILE`/`@CFG`/`@IDLE` |
+| `src/idle.cpp` | 대기화면: LittleFS `/idle.gif` 재생 + 시계, `@FILE`/`@CFG`/`@IDLE` |
 | `src/ota.cpp` | USB 펌웨어 업데이트 `@OTA` |
 | `src/transfer.cpp` | `@OTA`/`@FILE`/`@ICON` 공통 청크 수신 (READY/ACK, 1KB) |
 | `diag/tft_test.cpp` | TFT 진단 (`pio run -e tfttest`, Adafruit ST7735 소프트웨어 SPI) |
