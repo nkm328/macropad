@@ -11,5 +11,6 @@ constexpr uint8_t LABEL_MAX_LEN = 7;  // 키 칸 폭(폰트 2 기준) 안에 들
 
 void labelsBegin();
 const char *labelGet(uint8_t i);
-// 바뀌었으면 true (NVS에도 저장)
+// 바뀌었으면 true (NVS에는 labelsTick이 잠시 뒤 저장)
 bool labelSet(uint8_t i, const char *text);
+void labelsTick();  // loop에서 호출

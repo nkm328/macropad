@@ -161,13 +161,13 @@ void receiveFile(const char *line) {
   if (!ok) {
     LittleFS.remove(TMP_PATH);
     uiEndProgress();
-    uiShowAction("Image fail");
+    uiNotice("Image fail");
     return;
   }
   LittleFS.rename(TMP_PATH, GIF_PATH);
   Serial.println("@FILE OK");
   uiEndProgress();
-  uiShowAction("Image OK");
+  uiNotice("Image OK");
   lastInputMs = millis();
 }
 

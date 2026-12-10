@@ -30,13 +30,13 @@ void otaHandleCommand(const char *line) {
   if (!transferReceive("@OTA", req, sink, progress)) {
     Update.abort();
     uiEndProgress();
-    uiShowAction("OTA fail");
+    uiNotice("OTA fail");
     return;
   }
   if (!Update.end(true)) {  // MD5 검증 포함
     Serial.printf("@OTA ERR %s\n", Update.errorString());
     uiEndProgress();
-    uiShowAction("OTA fail");
+    uiNotice("OTA fail");
     return;
   }
   Serial.println("@OTA OK");

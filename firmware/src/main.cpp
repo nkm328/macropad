@@ -1,5 +1,6 @@
 #include <Arduino.h>
 #include <BleKeyboard.h>
+#include <NimBLEDevice.h>
 
 #include "config.h"
 #include "input.h"
@@ -14,6 +15,25 @@ BleKeyboard bleKeyboard(BLE_DEVICE_NAME, BLE_MANUFACTURER, 100);
 
 static bool bleConnected = false;
 
+// PC 앱이 USB로 연결되어 있으면 BLE는 쓰지 않으므로 광고(주변에 알리는 신호)를 멈춘다.
+// 광고할 때마다 순간 전류가 커져 3V3에 직결된 TFT 백라이트가 떨릴 수 있다.
+// 앱은 10분마다 @TIME을 보내므로, 그보다 오래 조용하면 앱이 꺼진 것으로 보고 다시 켠다.
+static bool hostSeen = false;
+static uint32_t hostMs = 0;
+constexpr uint32_t HOST_TIMEOUT_MS = 11UL * 60UL * 1000UL;
+
+static void bleTick() {
+  static bool advStopped = false;
+  if (hostSeen && millis() - hostMs > HOST_TIMEOUT_MS) hostSeen = false;
+  if (hostSeen && !advStopped && !bleConnected) {
+    NimBLEDevice::stopAdvertising();
+    advStopped = true;
+  } else if (!hostSeen && advStopped) {
+    NimBLEDevice::startAdvertising();
+    advStopped = false;
+  }
+}
+
 // 프로필 엔코더 이벤트 번호 (0~8은 labels.h의 키/매크로 엔코더)
 constexpr uint8_t EV_PROFILE_NEXT = 9;
 constexpr uint8_t EV_PROFILE_PREV = 10;
@@ -25,7 +45,6 @@ constexpr uint8_t EV_PROFILE_HOME = 11;
 //   BLE 입력을 무시하므로 중복 실행되지 않는다.
 static void handleInput(const Action &a, uint8_t idx) {
   Serial.printf("@EV %u\n", idx);
-  uiShowAction(labelGet(idx));
   if (!bleConnected) return;
 
   switch (a.type) {
@@ -47,13 +66,26 @@ static void handleInput(const Action &a, uint8_t idx) {
   }
 }
 
+static void sayHello() {
+  Serial.printf("@HELLO %s\n", FW_VERSION);  // PC 앱이 프로필/키 이름을 다시 보낸다
+  Serial.println("@CAPS up");  // 이 펌웨어는 키 뗌(@UP)을 보낸다
+}
+
 // PC 앱에서 오는 줄 처리
+//   @HELLO?                버전 묻기 (보드는 켜져 있고 앱만 다시 시작했을 때)
 //   @LABEL <번호> <이름>   키 이름
 //   @PROFILE <이름>        TFT 상단 프로필 이름
+//   @VOL <0~100> <음소거> <비트>  PC 볼륨. 비트 0/1/2 = 왼쪽 엔코더 시계/반시계/누르기가 볼륨 동작
+//   @VOLUI <0|1> [미리보기]  볼륨 화면 모양 (0 = 막대, 1 = 다이얼)
 //   @OTA <크기> <md5>      펌웨어 업데이트 (ota.cpp, 성공 시 재부팅)
 //   @FILE / @CFG / @IDLE   대기화면 (idle.cpp)
 //   @ICONSET / @ICON       키 칸 아이콘 (icons.cpp)
 static void handleHostLine(char *line) {
+  if (line[0] == '@') {
+    hostSeen = true;
+    hostMs = millis();
+  }
+  if (strcmp(line, "@HELLO?") == 0) return sayHello();
   if (idleHandleCommand(line)) return;
   if (iconsHandleCommand(line)) return;
   if (strncmp(line, "@OTA ", 5) == 0) {
@@ -72,6 +104,12 @@ static void handleHostLine(char *line) {
     if (sscanf(line + 10, "%u %u", &active, &total) == 2) {
       uiSetProfilePage((uint8_t)active, (uint8_t)total);
     }
+  } else if (strncmp(line, "@VOL ", 5) == 0) {
+    unsigned pct = 0, mute = 0, mask = 0;
+    if (sscanf(line + 5, "%u %u %u", &pct, &mute, &mask) == 3) uiSetVolume(min(pct, 100u), mute != 0, mask);
+  } else if (strncmp(line, "@VOLUI ", 7) == 0) {
+    unsigned style = 1, preview = 0;
+    if (sscanf(line + 7, "%u %u", &style, &preview) >= 1) uiSetVolumeStyle(style, preview != 0);
   } else if (strncmp(line, "@TIME ", 6) == 0) {
     unsigned hh = 0, mm = 0, ss = 0;
     if (sscanf(line + 6, "%u:%u:%u", &hh, &mm, &ss) == 3) {
@@ -114,8 +152,7 @@ void setup() {
 #else
   bleKeyboard.begin();
 #endif
-  Serial.printf("@HELLO %s\n", FW_VERSION);  // PC 앱이 프로필/키 이름을 다시 보낸다
-  Serial.println("@CAPS up");  // 이 펌웨어는 키 뗌(@UP)을 보낸다
+  sayHello();
 }
 
 void loop() {
@@ -129,6 +166,9 @@ void loop() {
     Serial.println(bleConnected ? "BLE connected" : "BLE disconnected");
     uiSetConnected(bleConnected);
   }
+#ifndef MACROPAD_SIM
+  bleTick();
+#endif
 
   pollHostSerial();
 
@@ -149,10 +189,13 @@ void loop() {
         if (consumed) break;
         if (ev.key == ENC_PROFILE) {
           // 프로필 전환은 PC 앱이 처리 (앱이 @PROFILE / @LABEL로 화면을 갱신)
+          uiProfileTurn(ev.delta > 0 ? 1 : -1);
           Serial.printf("@EV %u\n", ev.delta > 0 ? EV_PROFILE_NEXT : EV_PROFILE_PREV);
         } else if (ev.delta > 0) {
+          uiShowEncoder(LABEL_ENC_CW, 1);
           handleInput(ENC_CW, LABEL_ENC_CW);
         } else {
+          uiShowEncoder(LABEL_ENC_CCW, -1);
           handleInput(ENC_CCW, LABEL_ENC_CCW);
         }
         break;
@@ -160,6 +203,7 @@ void loop() {
         if (ev.key == ENC_PROFILE) {
           if (!consumed) Serial.printf("@EV %u\n", EV_PROFILE_HOME);
         } else if (!consumed) {
+          uiShowEncoder(LABEL_ENC_PRESS, 0);
           handleInput(ENC_PRESS, LABEL_ENC_PRESS);
         }
         break;
@@ -169,6 +213,7 @@ void loop() {
   }
 
   idleTick();
+  labelsTick();
   uiTick();
   delay(1);
 }

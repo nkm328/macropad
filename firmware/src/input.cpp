@@ -17,7 +17,7 @@ struct Button {
 struct Encoder {
   ESP32Encoder pcnt;
   Button button;
-  int64_t lastDetent = 0;
+  int64_t lastCount = 0;  // 마지막으로 이벤트를 낸 위치
 };
 
 Button keys[KEY_COUNT];
@@ -79,11 +79,11 @@ bool inputPoll(InputEvent &ev) {
       ev.key = e;
       return true;
     }
-    // 디텐트 단위로 한 칸씩 이벤트 발생 (반 칸 걸친 상태는 무시)
-    int64_t detent = enc.pcnt.getCount() / ENC_COUNTS_PER_DETENT;
-    if (detent != enc.lastDetent) {
-      int8_t d = detent > enc.lastDetent ? 1 : -1;
-      enc.lastDetent += d;
+    // 마지막 위치에서 한 칸만큼 움직였을 때만 이벤트 발생 (걸린 자리에서 흔들리는 신호는 무시)
+    int64_t moved = enc.pcnt.getCount() - enc.lastCount;
+    if (moved >= ENC_COUNTS_PER_DETENT || moved <= -ENC_COUNTS_PER_DETENT) {
+      int8_t d = moved > 0 ? 1 : -1;
+      enc.lastCount += d * ENC_COUNTS_PER_DETENT;
       ev.type = InputType::EncoderTurn;
       ev.key = e;
       ev.delta = ENC_REVERSE ? -d : d;

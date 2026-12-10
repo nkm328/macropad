@@ -9,6 +9,9 @@ namespace {
 
 Preferences prefs;
 char labels[LABEL_COUNT][LABEL_MAX_LEN + 1];
+bool dirty[LABEL_COUNT] = {};   // 아직 플래시에 저장하지 않은 이름
+uint32_t dirtyMs = 0;
+constexpr uint32_t SAVE_DELAY_MS = 3000;  // 프로필을 넘기는 동안에는 저장을 미룬다 (화면 끊김, 플래시 마모 방지)
 
 const char *defaultLabel(uint8_t i) {
   if (i < KEY_COUNT) return KEYMAP[i].label;
@@ -45,8 +48,19 @@ bool labelSet(uint8_t i, const char *text) {
   buf[n] = '\0';
   if (strcmp(buf, labels[i]) == 0) return false;  // 같으면 플래시 쓰기 생략
   strlcpy(labels[i], buf, sizeof(labels[i]));
-  char k[4];
-  key(i, k);
-  prefs.putString(k, labels[i]);
+  dirty[i] = true;
+  dirtyMs = millis();
   return true;
+}
+
+void labelsTick() {
+  for (uint8_t i = 0; i < LABEL_COUNT; i++) {
+    if (!dirty[i]) continue;
+    if (millis() - dirtyMs < SAVE_DELAY_MS) return;
+    char k[4];
+    key(i, k);
+    prefs.putString(k, labels[i]);
+    dirty[i] = false;
+    return;  // 한 번에 하나씩
+  }
 }
