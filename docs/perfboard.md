@@ -1,5 +1,7 @@
 # 만능기판 시제품 (114 × 88mm, ESP32 DevKitC)
 
+> 5×7cm 기판으로 만들 때는 [perfboard-5x7.md](perfboard-5x7.md)를 본다 (지금 쓰는 방법). 이 문서는 큰 기판 한 장에 모두 올리는 방법이다.
+
 PCB 대신 만능기판으로 만드는 시제품. 핀은 빵판 시제품([hardware.md](hardware.md))과 같아서 펌웨어(`firmware/`, ESP32)를 그대로 쓴다.
 그림 다시 만들기: `python tools/gen_perfboard.py`
 

@@ -36,7 +36,7 @@ python -m app --show
 
 ## 문서
 
-- 만들기: [배선](docs/hardware.md) / [만능기판](docs/perfboard.md) / [BOM](hardware/BOM.md) / [케이스와 기구 설계](docs/mechanical-design.md)
+- 만들기: [배선](docs/hardware.md) / [만능기판 5×7](docs/perfboard-5x7.md) ([큰 기판](docs/perfboard.md)) / [BOM](hardware/BOM.md) / [케이스와 기구 설계](docs/mechanical-design.md)
 - 소프트웨어: [PC 앱](app/README.md) / [앱 설계와 통신 프로토콜](docs/app-design.md) / [ESP32 펌웨어](firmware/README.md) / [RP2040 펌웨어](firmware_rp2040/README.md)
 - PCB: [RP2040 계획](docs/rp2040-plan.md) / [PCB 설계](hardware/pcb_rp2040/README.md)
 - [트러블슈팅](docs/troubleshooting.md)
